@@ -1,0 +1,717 @@
+import ComicCore
+import SwiftUI
+
+// MARK: - Top Hideable Liquid Glass Bar + Quick Reader Settings Popover
+
+struct ReaderTopGlassBar: View {
+    @Bindable var store: AppStore
+    let gallery: GallerySummary
+    let effectiveDirection: ReadingDirection
+    let currentPageIndex: Int
+    let isOfflineLocal: Bool
+    let isAutoReading: Bool
+    @Binding var showQuickSettings: Bool
+    let onToggleAutoRead: () -> Void
+    let onShareCurrentPage: () -> Void
+    let onReloadCurrentPage: () -> Void
+    let onClose: () -> Void
+
+    private var l10n: L10n { store.l10n }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .comicGlassChrome(in: Circle(), interactive: true)
+            .accessibilityLabel(l10n.t(en: "Close reader", zhHans: "关闭阅读器", zhHant: "關閉閱讀器", ja: "リーダーを閉じる"))
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(gallery.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text("Page \(currentPageIndex + 1) / \(gallery.pageCount) · \(effectiveDirection.displayName)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if isOfflineLocal {
+                    Label(
+                        l10n.t(en: "Offline", zhHans: "离线", zhHant: "離線", ja: "オフライン"),
+                        systemImage: "checkmark.icloud.fill"
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.16), in: Capsule())
+                    .accessibilityLabel("Reading from local offline storage")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .comicGlassChrome(in: Capsule(), interactive: false)
+
+            Button(action: onToggleAutoRead) {
+                Image(systemName: isAutoReading ? "pause.fill" : "play.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(isAutoReading ? Color.accentColor : Color.primary)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .comicGlassChrome(in: Circle(), interactive: true)
+            .accessibilityLabel(
+                isAutoReading
+                    ? l10n.t(en: "Pause auto-read", zhHans: "暂停自动翻页", zhHant: "暫停自動翻頁", ja: "自動ページ送りを一時停止")
+                    : l10n.t(en: "Start auto-read", zhHans: "开始自动翻页", zhHant: "開始自動翻頁", ja: "自動ページ送りを開始")
+            )
+
+            Button {
+                ComicHaptics.selection()
+                onShareCurrentPage()
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .comicGlassChrome(in: Circle(), interactive: true)
+            .accessibilityLabel(
+                l10n.t(en: "Save or share current page", zhHans: "保存或分享当前页", zhHant: "儲存或分享目前頁面", ja: "現在のページを保存・共有")
+            )
+
+            Button {
+                ComicHaptics.selection()
+                showQuickSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+            .comicGlassChrome(in: Circle(), interactive: true)
+            .accessibilityLabel(l10n.t(en: "Reader settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"))
+            .popover(isPresented: $showQuickSettings, arrowEdge: .top) {
+                ReaderQuickSettingsPopover(
+                    store: store,
+                    isAutoReading: isAutoReading,
+                    onToggleAutoRead: {
+                        onToggleAutoRead()
+                    },
+                    onShareCurrentPage: {
+                        showQuickSettings = false
+                        onShareCurrentPage()
+                    },
+                    onReloadCurrentPage: {
+                        showQuickSettings = false
+                        onReloadCurrentPage()
+                    }
+                )
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+}
+
+// MARK: - Quick Reader Settings Popover
+
+struct ReaderQuickSettingsPopover: View {
+    @Bindable var store: AppStore
+    let isAutoReading: Bool
+    let onToggleAutoRead: () -> Void
+    let onShareCurrentPage: () -> Void
+    let onReloadCurrentPage: () -> Void
+
+    private var l10n: L10n { store.l10n }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(l10n.t(en: "Reading Direction", zhHans: "阅读方向", zhHant: "閱讀方向", ja: "閲覧方向")) {
+                    Picker(l10n.t(en: "Direction", zhHans: "方向", zhHant: "方向", ja: "方向"), selection: Binding(
+                        get: { store.settings.defaultReadingDirection },
+                        set: { newDir in
+                            ComicHaptics.selection()
+                            Task {
+                                await store.updateSettings { $0.defaultReadingDirection = newDir }
+                            }
+                        }
+                    )) {
+                        ForEach(ReadingDirection.allCases) { direction in
+                            Text(direction.displayName).tag(direction)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+
+                    Toggle(
+                        l10n.t(en: "Separate Landscape Direction", zhHans: "横屏独立阅读方向", zhHant: "橫向獨立閱讀方向", ja: "横画面で別の方向を使用"),
+                        isOn: Binding(
+                            get: { store.settings.readerSeparateLandscapeDirection },
+                            set: { value in
+                                Task { await store.updateSettings { $0.readerSeparateLandscapeDirection = value } }
+                            }
+                        )
+                    )
+
+                    if store.settings.readerSeparateLandscapeDirection {
+                        Picker(
+                            l10n.t(en: "Landscape Direction", zhHans: "横屏方向", zhHant: "橫向方向", ja: "横画面の方向"),
+                            selection: Binding(
+                                get: { store.settings.readerLandscapeDirection },
+                                set: { dir in
+                                    Task { await store.updateSettings { $0.readerLandscapeDirection = dir } }
+                                }
+                            )
+                        ) {
+                            ForEach(ReadingDirection.allCases) { direction in
+                                Text(direction.displayName).tag(direction)
+                            }
+                        }
+                    }
+                }
+
+                Section(l10n.t(en: "Layout & Controls", zhHans: "排版与操控", zhHant: "排版與操控", ja: "レイアウトと操作")) {
+                    Picker(
+                        l10n.t(en: "Page Fit Mode", zhHans: "页面缩放模式", zhHant: "頁面縮放模式", ja: "ページフィット"),
+                        selection: Binding(
+                            get: { store.settings.readerPageFitMode },
+                            set: { mode in
+                                ComicHaptics.selection()
+                                Task { await store.updateSettings { $0.readerPageFitMode = mode } }
+                            }
+                        )
+                    ) {
+                        ForEach(ReaderPageFitMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+
+                    Picker(
+                        l10n.t(en: "Tap Zone Preset", zhHans: "点击翻页区域", zhHant: "點擊翻頁區域", ja: "タップ操作プリセット"),
+                        selection: Binding(
+                            get: { store.settings.readerTapZonePreset },
+                            set: { preset in
+                                ComicHaptics.selection()
+                                Task { await store.updateSettings { $0.readerTapZonePreset = preset } }
+                            }
+                        )
+                    ) {
+                        ForEach(ReaderTapZonePreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+
+                    Toggle(
+                        l10n.t(en: "First Page Alone (Cover)", zhHans: "双页模式封面单页", zhHant: "雙頁模式封面單頁", ja: "表紙を単独表示"),
+                        isOn: Binding(
+                            get: { store.settings.firstPageAloneInSpread },
+                            set: { value in
+                                Task {
+                                    await store.updateSettings { $0.firstPageAloneInSpread = value }
+                                }
+                            }
+                        )
+                    )
+                    .disabled(!store.settings.defaultReadingDirection.isDualPage && !store.settings.readerLandscapeDirection.isDualPage)
+
+                    if store.settings.defaultReadingDirection.isVertical || (store.settings.readerSeparateLandscapeDirection && store.settings.readerLandscapeDirection.isVertical) {
+                        Stepper(
+                            value: Binding(
+                                get: { store.settings.readerWebtoonPageSpacing },
+                                set: { spacing in
+                                    Task { await store.updateSettings { $0.readerWebtoonPageSpacing = max(0, min(spacing, 32)) } }
+                                }
+                            ),
+                            in: 0...32,
+                            step: 2
+                        ) {
+                            LabeledContent(
+                                l10n.t(en: "Webtoon Spacing", zhHans: "条漫页间距", zhHant: "條漫頁間距", ja: "縦読み間隔"),
+                                value: "\(store.settings.readerWebtoonPageSpacing) pt"
+                            )
+                        }
+                    }
+
+                    Picker(
+                        l10n.t(en: "Backdrop", zhHans: "背景色调", zhHant: "背景色調", ja: "背景"),
+                        selection: Binding(
+                            get: { store.settings.readerBackdrop },
+                            set: { backdrop in
+                                Task {
+                                    await store.updateSettings { $0.readerBackdrop = backdrop }
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(ReaderBackdrop.allCases) { backdrop in
+                            Text(backdrop.displayName).tag(backdrop)
+                        }
+                    }
+                }
+
+                Section(l10n.t(en: "Auto-Read", zhHans: "自动翻页", zhHant: "自動翻頁", ja: "自動ページ送り")) {
+                    Button {
+                        onToggleAutoRead()
+                    } label: {
+                        Label(
+                            isAutoReading
+                                ? l10n.t(en: "Pause Auto-Read", zhHans: "暂停自动翻页", zhHant: "暫停自動翻頁", ja: "自動送りを一時停止")
+                                : l10n.t(en: "Start Auto-Read", zhHans: "开始自动翻页", zhHant: "開始自動翻頁", ja: "自動送りを開始"),
+                            systemImage: isAutoReading ? "pause.circle.fill" : "play.circle.fill"
+                        )
+                    }
+
+                    Stepper(
+                        value: Binding(
+                            get: { max(2.0, min(store.settings.autoReadIntervalSeconds, 10.0)) },
+                            set: { interval in
+                                Task {
+                                    await store.updateSettings { $0.autoReadIntervalSeconds = max(2.0, min(interval, 10.0)) }
+                                }
+                            }
+                        ),
+                        in: 2.0...10.0,
+                        step: 1.0
+                    ) {
+                        LabeledContent(
+                            l10n.t(en: "Interval", zhHans: "翻页间隔", zhHant: "翻頁間隔", ja: "間隔"),
+                            value: "\(Int(max(2.0, min(store.settings.autoReadIntervalSeconds, 10.0)).rounded()))s"
+                        )
+                    }
+                }
+
+                Section(l10n.t(en: "Display & Brightness", zhHans: "显示与亮度", zhHant: "顯示與亮度", ja: "表示と明るさ")) {
+                    Toggle(
+                        l10n.t(en: "Custom Brightness", zhHans: "独立阅读亮度", zhHant: "獨立閱讀亮度", ja: "リーダー専用明るさ"),
+                        isOn: Binding(
+                            get: { store.settings.readerCustomBrightnessEnabled },
+                            set: { enabled in
+                                Task {
+                                    await store.updateSettings { $0.readerCustomBrightnessEnabled = enabled }
+                                }
+                            }
+                        )
+                    )
+
+                    if store.settings.readerCustomBrightnessEnabled {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sun.min")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Slider(
+                                value: Binding(
+                                    get: { max(0.1, min(store.settings.readerCustomBrightness, 1.0)) },
+                                    set: { brightness in
+                                        Task {
+                                            await store.updateSettings { $0.readerCustomBrightness = max(0.1, min(brightness, 1.0)) }
+                                        }
+                                    }
+                                ),
+                                in: 0.1...1.0
+                            )
+                            Image(systemName: "sun.max")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("\(Int((max(0.1, min(store.settings.readerCustomBrightness, 1.0)) * 100).rounded()))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+
+                    Toggle(
+                        l10n.t(en: "Keep Screen Awake", zhHans: "保持屏幕常亮", zhHant: "保持螢幕常亮", ja: "画面をスリープしない"),
+                        isOn: Binding(
+                            get: { store.settings.keepScreenAwake },
+                            set: { awake in
+                                Task {
+                                    await store.updateSettings { $0.keepScreenAwake = awake }
+                                }
+                            }
+                        )
+                    )
+
+                    Toggle(
+                        l10n.t(en: "Show Status HUD", zhHans: "显示状态角标", zhHant: "顯示狀態角標", ja: "状態HUDを表示"),
+                        isOn: Binding(
+                            get: { store.settings.showReaderHUDStatus },
+                            set: { show in
+                                Task {
+                                    await store.updateSettings { $0.showReaderHUDStatus = show }
+                                }
+                            }
+                        )
+                    )
+                }
+
+                Section(l10n.t(en: "Image Quality & Page", zhHans: "画质与页面操作", zhHant: "畫質與頁面操作", ja: "画質とページ操作")) {
+                    Toggle(
+                        l10n.t(en: "Original Image", zhHans: "优先加载原图", zhHant: "優先載入原圖", ja: "オリジナル画像を優先"),
+                        isOn: Binding(
+                            get: { store.settings.readerPreferOriginalImage },
+                            set: { preferOrig in
+                                ComicHaptics.selection()
+                                Task {
+                                    await store.updateSettings { $0.readerPreferOriginalImage = preferOrig }
+                                }
+                            }
+                        )
+                    )
+
+                    Button {
+                        ComicHaptics.lightImpact()
+                        onReloadCurrentPage()
+                    } label: {
+                        Label(
+                            l10n.t(
+                                en: "Reload Current Page (Switch Node)",
+                                zhHans: "重载当前页（切换节点）",
+                                zhHant: "重新載入目前頁（切換節點）",
+                                ja: "現在のページを再読込（ノード切替）"
+                            ),
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+
+                    Button {
+                        ComicHaptics.selection()
+                        onShareCurrentPage()
+                    } label: {
+                        Label(
+                            l10n.t(
+                                en: "Save / Share Current Page",
+                                zhHans: "保存 / 分享当前页",
+                                zhHant: "儲存 / 分享目前頁面",
+                                ja: "現在のページを保存・共有"
+                            ),
+                            systemImage: "square.and.arrow.up"
+                        )
+                    }
+                }
+            }
+            .navigationTitle(l10n.t(en: "Reader Settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"))
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .frame(minWidth: 320, idealWidth: 340, minHeight: 480)
+    }
+}
+
+// MARK: - Zoom-Lock Reset Pill
+
+struct ReaderZoomLockBadge: View {
+    let zoomScale: CGFloat
+    let onReset: () -> Void
+
+    var body: some View {
+        Button {
+            ComicHaptics.lightImpact()
+            onReset()
+        } label: {
+            Label(
+                "\(String(format: "%.1fx", zoomScale)) · Pan Locked · Reset",
+                systemImage: "arrow.down.right.and.arrow.up.left"
+            )
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .comicGlassChrome(in: Capsule(), interactive: true)
+        .accessibilityLabel("Zoomed to \(String(format: "%.1f", zoomScale)) times. Tap to reset zoom.")
+    }
+}
+
+// MARK: - Bottom Liquid Glass Scrubber Bar + Thumbnail Jump Strip + Status HUD
+
+struct ReaderBottomGlassBar: View {
+    let gallery: GallerySummary
+    let direction: ReadingDirection
+    let previewThumbnails: [Int: GalleryPreviewThumbnail]
+    let showStatusHUD: Bool
+    let isOfflineLocal: Bool
+    @Binding var currentPageIndex: Int
+
+    private var isRTL: Bool {
+        direction.isRTL
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ReaderThumbnailJumpStrip(
+                gallery: gallery,
+                isRTL: isRTL,
+                previewThumbnails: previewThumbnails,
+                currentPageIndex: $currentPageIndex
+            )
+
+            HStack(spacing: 8) {
+                Button {
+                    stepPage(visualLeft: true)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isRTL ? "Next page" : "Previous page")
+
+                ReaderRTLPageScrubber(
+                    currentPageIndex: $currentPageIndex,
+                    pageCount: gallery.pageCount,
+                    isRTL: isRTL
+                )
+
+                Button {
+                    stepPage(visualLeft: false)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isRTL ? "Previous page" : "Next page")
+            }
+
+            if showStatusHUD {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    HStack(spacing: 8) {
+                        Text(isRTL ? "p. \(gallery.pageCount) ← p. 1" : "p. 1 → p. \(gallery.pageCount)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+
+                        if isOfflineLocal {
+                            Text("· Offline")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+
+                        Spacer()
+
+                        Text("Page \(currentPageIndex + 1) / \(gallery.pageCount)")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Text(context.date, style: .time)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .comicGlassChrome(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false)
+    }
+
+    private func stepPage(visualLeft: Bool) {
+        let delta: Int
+        if visualLeft {
+            delta = isRTL ? 1 : -1
+        } else {
+            delta = isRTL ? -1 : 1
+        }
+        let target = max(0, min(currentPageIndex + delta, max(0, gallery.pageCount - 1)))
+        if target != currentPageIndex {
+            currentPageIndex = target
+            ComicHaptics.selection()
+        }
+    }
+}
+
+// MARK: - Compact Status HUD Pill (Shown When Full Chrome Is Hidden)
+
+struct ReaderCompactStatusHUD: View {
+    let currentPageIndex: Int
+    let pageCount: Int
+    let isOfflineLocal: Bool
+    var isAutoReading: Bool = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 6) {
+                if isAutoReading {
+                    Image(systemName: "play.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                }
+                if isOfflineLocal {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
+                Text("\(currentPageIndex + 1)/\(pageCount)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                Text("·")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(context.date, style: .time)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .comicGlassChrome(in: Capsule(), interactive: false)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+// MARK: - Thumbnail Jump Strip
+
+private struct ReaderThumbnailJumpStrip: View {
+    let gallery: GallerySummary
+    let isRTL: Bool
+    let previewThumbnails: [Int: GalleryPreviewThumbnail]
+    @Binding var currentPageIndex: Int
+
+    private var orderedPages: [Int] {
+        let range = Array(0..<max(0, gallery.pageCount))
+        return isRTL ? range.reversed() : range
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 6) {
+                    ForEach(orderedPages, id: \.self) { idx in
+                        let isSelected = (idx == currentPageIndex)
+                        Button {
+                            if currentPageIndex != idx {
+                                currentPageIndex = idx
+                                ComicHaptics.selection()
+                            }
+                        } label: {
+                            ZStack(alignment: .bottom) {
+                                EHPreviewThumbnailView(
+                                    gallery: gallery,
+                                    pageIndex: idx,
+                                    thumbnail: previewThumbnails[idx]
+                                )
+
+                                Text("\(idx + 1)")
+                                    .font(.system(size: 10, weight: isSelected ? .bold : .semibold).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.black.opacity(0.62), in: Capsule())
+                                    .padding(.bottom, 3)
+                            }
+                            .frame(width: 38, height: 52)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.22), lineWidth: isSelected ? 2 : 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .id(idx)
+                        .accessibilityLabel("Jump to page \(idx + 1)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .frame(height: 56)
+            .onAppear {
+                proxy.scrollTo(currentPageIndex, anchor: .center)
+            }
+            .onChange(of: currentPageIndex) { _, newPage in
+                proxy.scrollTo(newPage, anchor: .center)
+            }
+        }
+    }
+}
+
+// MARK: - RTL-Aware Scrubber with Haptic Page Ticks & VoiceOver Adjustable Support
+
+private struct ReaderRTLPageScrubber: View {
+    @Binding var currentPageIndex: Int
+    let pageCount: Int
+    let isRTL: Bool
+
+    private var progress: Double {
+        guard pageCount > 1 else { return 0 }
+        return Double(currentPageIndex) / Double(pageCount - 1)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(1, proxy.size.width)
+            let normalizedVisual = isRTL ? (1.0 - progress) : progress
+            let thumbX = width * CGFloat(normalizedVisual)
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.18))
+                    .frame(height: 6)
+
+                if isRTL {
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(6, width - thumbX), height: 6)
+                    }
+                } else {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: max(6, thumbX), height: 6)
+                }
+
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    .frame(width: 22, height: 22)
+                    .offset(x: max(0, min(width - 22, thumbX - 11)))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let rawFrac = max(0.0, min(1.0, Double(value.location.x / width)))
+                        let logicalFrac = isRTL ? (1.0 - rawFrac) : rawFrac
+                        let targetPage = Int((logicalFrac * Double(max(1, pageCount - 1))).rounded())
+                        if targetPage != currentPageIndex {
+                            currentPageIndex = targetPage
+                            ComicHaptics.selection()
+                        }
+                    }
+            )
+        }
+        .frame(height: 30)
+        .accessibilityElement()
+        .accessibilityLabel("Page scrubber")
+        .accessibilityValue("Page \(currentPageIndex + 1) of \(pageCount)\(isRTL ? ", Right-to-Left" : "")")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                if currentPageIndex + 1 < pageCount {
+                    currentPageIndex += 1
+                    ComicHaptics.selection()
+                }
+            case .decrement:
+                if currentPageIndex > 0 {
+                    currentPageIndex -= 1
+                    ComicHaptics.selection()
+                }
+            @unknown default:
+                break
+            }
+        }
+    }
+}
