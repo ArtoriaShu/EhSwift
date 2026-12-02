@@ -1,7 +1,7 @@
 {
   "images": [
     {
-      "filename": "IconPreviewParchment-Light.png",
+      "filename": "IconPreviewLineAmber-Light.png",
       "idiom": "universal"
     },
     {
@@ -11,7 +11,7 @@
           "value": "dark"
         }
       ],
-      "filename": "IconPreviewParchment-Dark.png",
+      "filename": "IconPreviewLineAmber-Dark.png",
       "idiom": "universal"
     }
   ],

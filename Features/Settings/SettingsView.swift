@@ -1419,77 +1419,77 @@ public struct SettingsView: View {
 // MARK: - App Icon Picker (Supports Light / Dark / Tinted Alternate Icons)
 
 private enum EhAppIconOption: String, CaseIterable, Identifiable {
-    case parchment
-    case swiftBlue
-    case liquidGlass
-    case crimsonNight
+    case lineTeal
+    case lineBlue
+    case lineAmber
+    case lineMaroon
 
     var id: String { rawValue }
 
     var alternateIconName: String? {
         switch self {
-        case .parchment: nil
-        case .swiftBlue: "AppIconSwiftBlue"
-        case .liquidGlass: "AppIconLiquidGlass"
-        case .crimsonNight: "AppIconCrimsonNight"
+        case .lineTeal: nil
+        case .lineBlue: "AppIconLineBlue"
+        case .lineAmber: "AppIconLineAmber"
+        case .lineMaroon: "AppIconLineMaroon"
         }
     }
 
     var previewAssetName: String {
         switch self {
-        case .parchment: "IconPreviewParchment"
-        case .swiftBlue: "IconPreviewSwiftBlue"
-        case .liquidGlass: "IconPreviewLiquidGlass"
-        case .crimsonNight: "IconPreviewCrimsonNight"
+        case .lineTeal: "IconPreviewLineTeal"
+        case .lineBlue: "IconPreviewLineBlue"
+        case .lineAmber: "IconPreviewLineAmber"
+        case .lineMaroon: "IconPreviewLineMaroon"
         }
     }
 
     static func matching(alternateIconName: String?) -> EhAppIconOption {
-        allCases.first { $0.alternateIconName == alternateIconName } ?? .parchment
+        allCases.first { $0.alternateIconName == alternateIconName } ?? .lineTeal
     }
 
     func title(l10n: L10n) -> String {
         switch self {
-        case .parchment:
-            l10n.t(en: "Parchment Panda", zhHans: "表/里藏书熊猫", zhHant: "表/裡藏書熊貓", ja: "クラシックパンダ")
-        case .swiftBlue:
-            l10n.t(en: "Swift Indigo", zhHans: "流体蓝紫熊猫", zhHant: "流體藍紫熊貓", ja: "スウィフトインディゴ")
-        case .liquidGlass:
-            l10n.t(en: "Liquid Glass", zhHans: "液态玻璃分镜", zhHant: "液態玻璃分鏡", ja: "リキッドグラス")
-        case .crimsonNight:
-            l10n.t(en: "Crimson Night", zhHans: "暖红夜读熊猫", zhHant: "暖紅夜讀熊貓", ja: "クリムゾンナイト")
+        case .lineTeal:
+            l10n.t(en: "Winking Panda", zhHans: "抱书眨眼熊猫", zhHant: "抱書眨眼熊貓", ja: "ウィンクパンダ")
+        case .lineBlue:
+            l10n.t(en: "Starlight Blue", zhHans: "蓝调书页熊猫", zhHant: "藍調書頁熊貓", ja: "スターライトブルー")
+        case .lineAmber:
+            l10n.t(en: "Warm Amber", zhHans: "眯眼暖橙熊猫", zhHant: "瞇眼暖橙熊貓", ja: "ウォームアンバー")
+        case .lineMaroon:
+            l10n.t(en: "Classic Duo", zhHans: "表/里漫画熊猫", zhHant: "表/裡漫畫熊貓", ja: "クラシックデュオ")
         }
     }
 
     func subtitle(l10n: L10n) -> String {
         switch self {
-        case .parchment:
+        case .lineTeal:
             l10n.t(
-                en: "Warm parchment in Light, charcoal violet in Dark",
-                zhHans: "浅色表站暖纸 · 深色里站炭黑紫点（默认）",
-                zhHant: "淺色表站暖紙 · 深色裡站炭黑紫點（預設）",
-                ja: "ライトは暖紙・ダークはチャコール＆パープル"
+                en: "Playful line-art panda hugging a manga book (Default)",
+                zhHans: "青绿简笔画 · 倾斜漫画书与探头眨眼熊猫（默认）",
+                zhHant: "青綠簡筆畫 · 傾斜漫畫書與探頭眨眼熊貓（預設）",
+                ja: "ティール線画・本を抱えるウィンクパンダ（デフォルト）"
             )
-        case .swiftBlue:
+        case .lineBlue:
             l10n.t(
-                en: "Fluid indigo & violet open manga spread",
-                zhHans: "清透蓝紫渐变与流体翻页",
-                zhHant: "清透藍紫漸層與流體翻頁",
-                ja: "インディゴとバイオレットの見開きページ"
+                en: "Minimal monoline panda with royal blue page accent",
+                zhHans: "极简蓝调折角与四角星书页",
+                zhHant: "極簡藍調折角與四角星書頁",
+                ja: "ロイヤルブルーの折り返しと星モチーフ"
             )
-        case .liquidGlass:
+        case .lineAmber:
             l10n.t(
-                en: "Translucent glass comic panel grid",
-                zhHans: "半透明液态玻璃漫画分镜格",
-                zhHant: "半透明液態玻璃漫畫分鏡格",
-                ja: "半透明ガラスのコミックコマ割り"
+                en: "Smiling doodle panda with warm persimmon accent",
+                zhHans: "微歪头眯眼笑熊猫 · 暖橙折角与书签",
+                zhHant: "微歪頭瞇眼笑熊貓 · 暖橙折角與書籤",
+                ja: "にっこりパンダと温かなオレンジアクセント"
             )
-        case .crimsonNight:
+        case .lineMaroon:
             l10n.t(
-                en: "Crimson hardcover with warm night reading glow",
-                zhHans: "绯红精装漫画本 · 深色暖灯夜读微光",
-                zhHant: "緋紅精裝漫畫本 · 深色暖燈夜讀微光",
-                ja: "深紅ハードカバーと温かい夜読ライト"
+                en: "Maroon manga panels in Light, violet in Dark",
+                zhHans: "浅色表站酒红 · 深色里站紫罗兰漫画分镜",
+                zhHant: "淺色表站酒紅 · 深色裡站紫羅蘭漫畫分鏡",
+                ja: "ライトはワインレッド・ダークはバイオレット"
             )
         }
     }

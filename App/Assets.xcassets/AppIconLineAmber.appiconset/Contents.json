@@ -1,7 +1,7 @@
 {
   "images": [
     {
-      "filename": "AppIconSwiftBlue-Light.png",
+      "filename": "AppIconLineAmber-Light.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024"
@@ -13,7 +13,7 @@
           "value": "dark"
         }
       ],
-      "filename": "AppIconSwiftBlue-Dark.png",
+      "filename": "AppIconLineAmber-Dark.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024"
@@ -25,7 +25,7 @@
           "value": "tinted"
         }
       ],
-      "filename": "AppIconSwiftBlue-Tinted.png",
+      "filename": "AppIconLineAmber-Tinted.png",
       "idiom": "universal",
       "platform": "ios",
       "size": "1024x1024"
