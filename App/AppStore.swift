@@ -188,6 +188,7 @@ public final class AppStore {
         self.offlineTasks = await downloadEngine.allTasks()
         self.isDownloadQuotaTripped = await downloadEngine.isQuotaCircuitTripped()
         self.isAppLocked = settings.appLockEnabled
+        self.feedSource = settings.defaultStartupFeed
         await refreshSessionStatus()
         await refreshCacheStats()
         await loadBrowse(reset: true)
@@ -605,7 +606,10 @@ public final class AppStore {
             concurrency: settings.downloadConcurrency,
             delayMs: settings.downloadDelayMs
         )
-        if oldMode != settings.serviceMode {
+        if !settings.visibleFeedOrder.contains(feedSource) {
+            feedSource = settings.defaultStartupFeed
+            await loadBrowse(reset: true)
+        } else if oldMode != settings.serviceMode {
             await refreshSessionStatus()
             await loadBrowse(reset: true)
         }

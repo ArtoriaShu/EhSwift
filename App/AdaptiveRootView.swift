@@ -76,6 +76,7 @@ public struct AdaptiveRootView: View {
                         .navigationDestination(for: GallerySummary.self) { gallery in
                             let useZoom = !reduceMotion && store.visibleBrowseGalleryIDs.contains(gallery.id)
                             DetailView(store: store, gallery: gallery, heroNamespace: heroNamespace)
+                                .toolbar(.hidden, for: .tabBar)
                                 .comicAdaptiveZoomTransition(sourceID: gallery.id, in: heroNamespace, isEnabled: useZoom)
                         }
                 }
@@ -86,6 +87,7 @@ public struct AdaptiveRootView: View {
                     FavoritesView(store: store, heroNamespace: heroNamespace, isSplitMode: false)
                         .navigationDestination(for: GallerySummary.self) { gallery in
                             DetailView(store: store, gallery: gallery, heroNamespace: heroNamespace)
+                                .toolbar(.hidden, for: .tabBar)
                         }
                 }
             }
@@ -95,6 +97,7 @@ public struct AdaptiveRootView: View {
                     HistoryView(store: store, heroNamespace: heroNamespace, isSplitMode: false)
                         .navigationDestination(for: GallerySummary.self) { gallery in
                             DetailView(store: store, gallery: gallery, heroNamespace: heroNamespace)
+                                .toolbar(.hidden, for: .tabBar)
                         }
                 }
             }
@@ -104,6 +107,7 @@ public struct AdaptiveRootView: View {
                     DownloadsView(store: store, isSplitMode: false)
                         .navigationDestination(for: GallerySummary.self) { gallery in
                             DetailView(store: store, gallery: gallery, heroNamespace: heroNamespace)
+                                .toolbar(.hidden, for: .tabBar)
                         }
                 }
             }
@@ -133,7 +137,7 @@ public struct AdaptiveRootView: View {
                 }
 
                 Section(store.l10n.t(en: "Feeds", zhHans: "榜单与目录", zhHant: "榜單與目錄", ja: "フィード")) {
-                    ForEach(FeedSource.allCases) { source in
+                    ForEach(store.settings.visibleFeedOrder) { source in
                         Button {
                             ComicHaptics.selection()
                             store.feedSource = source

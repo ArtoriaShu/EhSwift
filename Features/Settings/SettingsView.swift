@@ -48,6 +48,7 @@ public struct SettingsView: View {
     @State private var backupExportDocument: LibraryBackupDocument? = nil
     @State private var showBackupExporter: Bool = false
     @State private var showBackupImporter: Bool = false
+    @State private var showFeedOrderSheet: Bool = false
     @State private var isProcessingBackup: Bool = false
     @State private var diagnosticLogShareItem: DiagnosticLogShareItem? = nil
 
@@ -134,6 +135,11 @@ public struct SettingsView: View {
         }
         .sheet(item: $diagnosticLogShareItem) { item in
             SettingsActivityShareSheet(activityItems: [item.url])
+        }
+        .sheet(isPresented: $showFeedOrderSheet) {
+            BrowseFeedOrderSheetView(store: store)
+                .presentationDetents([.medium, .large])
+                .presentationCornerRadius(28)
         }
         .confirmationDialog(
             l10n.t(
@@ -288,6 +294,22 @@ public struct SettingsView: View {
                 }
             }
 
+            Button {
+                ComicHaptics.selection()
+                showFeedOrderSheet = true
+            } label: {
+                HStack {
+                    Text(l10n.t(en: "Home Feeds & Startup", zhHans: "首页频道与默认启动页", zhHant: "首頁頻道與預設啟動頁", ja: "ホームフィード順序"))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text(l10n.feedTitle(store.settings.defaultStartupFeed))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
             Toggle(
                 l10n.t(
                     en: "Show Japanese Subtitles",
@@ -439,6 +461,36 @@ public struct SettingsView: View {
                 ForEach(0..<10, id: \.self) { idx in
                     Text("\(idx) · \(store.favoriteCategoryName(for: idx))")
                         .tag(Optional(idx))
+                }
+            }
+
+            Picker(
+                l10n.t(en: "Favorites View Style", zhHans: "收藏夹呈现方式", zhHant: "收藏夾呈現方式", ja: "お気に入り表示スタイル"),
+                selection: Binding(
+                    get: { store.settings.favoritesViewStyle },
+                    set: { style in
+                        ComicHaptics.selection()
+                        Task { await store.updateSettings { $0.favoritesViewStyle = style } }
+                    }
+                )
+            ) {
+                ForEach(FavoritesViewStyle.allCases) { style in
+                    Label(l10n.favoritesViewStyleTitle(style), systemImage: style.systemImage).tag(style)
+                }
+            }
+
+            Picker(
+                l10n.t(en: "Favorites Layout", zhHans: "收藏排列样式", zhHant: "收藏排列樣式", ja: "お気に入りレイアウト"),
+                selection: Binding(
+                    get: { store.settings.favoritesLayout },
+                    set: { layout in
+                        ComicHaptics.selection()
+                        Task { await store.updateSettings { $0.favoritesLayout = layout } }
+                    }
+                )
+            ) {
+                ForEach(FavoritesLayout.allCases) { layout in
+                    Label(l10n.favoritesLayoutTitle(layout), systemImage: layout.systemImage).tag(layout)
                 }
             }
         } header: {

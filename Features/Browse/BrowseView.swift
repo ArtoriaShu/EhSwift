@@ -14,6 +14,7 @@ public struct BrowseView: View {
     @State private var showFilterSheet = false
     @State private var showQuickSearchSheet = false
     @State private var showImageSearchSheet = false
+    @State private var showFeedOrderSheet = false
     @State private var showOpenURLAlert = false
     @State private var openURLInput = ""
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -101,6 +102,15 @@ public struct BrowseView: View {
 
                         Section(store.l10n.t(en: "Tools", zhHans: "快捷工具", zhHant: "快捷工具", ja: "ツール")) {
                             Button {
+                                showFeedOrderSheet = true
+                            } label: {
+                                Label(
+                                    store.l10n.t(en: "Customize Home Feeds", zhHans: "首页频道排序与默认页", zhHant: "首頁頻道排序與預設頁", ja: "ホームフィードの並び替え"),
+                                    systemImage: "arrow.up.arrow.down"
+                                )
+                            }
+
+                            Button {
                                 showImageSearchSheet = true
                             } label: {
                                 Label(
@@ -148,6 +158,11 @@ public struct BrowseView: View {
             }
             .sheet(isPresented: $showQuickSearchSheet) {
                 QuickSearchSheetView(store: store)
+                    .presentationDetents([.medium, .large])
+                    .presentationCornerRadius(28)
+            }
+            .sheet(isPresented: $showFeedOrderSheet) {
+                BrowseFeedOrderSheetView(store: store)
                     .presentationDetents([.medium, .large])
                     .presentationCornerRadius(28)
             }
@@ -361,20 +376,24 @@ public struct BrowseView: View {
         }
     }
 
+    @ViewBuilder
     private var feedPickerBar: some View {
-        Picker("Feed Source", selection: Binding(
-            get: { store.feedSource },
-            set: { newSource in
-                ComicHaptics.selection()
-                store.feedSource = newSource
-                Task { await store.loadBrowse(reset: true) }
+        let visibleFeeds = store.settings.visibleFeedOrder
+        if visibleFeeds.count > 1 {
+            Picker("Feed Source", selection: Binding(
+                get: { visibleFeeds.contains(store.feedSource) ? store.feedSource : (visibleFeeds.first ?? .latest) },
+                set: { newSource in
+                    ComicHaptics.selection()
+                    store.feedSource = newSource
+                    Task { await store.loadBrowse(reset: true) }
+                }
+            )) {
+                ForEach(visibleFeeds) { source in
+                    Text(store.l10n.feedTitle(source)).tag(source)
+                }
             }
-        )) {
-            ForEach(FeedSource.allCases) { source in
-                Text(store.l10n.feedTitle(source)).tag(source)
-            }
+            .pickerStyle(.segmented)
         }
-        .pickerStyle(.segmented)
     }
 
     private var toplistTimeframeBar: some View {
@@ -464,6 +483,8 @@ public struct BrowseView: View {
             isFavorited: store.favorites[item.id] != nil,
             progress: store.readingProgress[item.id],
             downloadStatus: taskStatus,
+            showRankBadge: store.feedSource == .toplist,
+            languageLabel: store.l10n.galleryLanguageTitle(item.language),
             heroNamespace: heroNamespace,
             attachHeroSource: !isSplitMode
         )
@@ -609,5 +630,179 @@ public struct BrowseView: View {
         }
         let prefix = String(trimmed[..<lastSpace]).trimmingCharacters(in: .whitespaces)
         return prefix.isEmpty ? token : "\(prefix) \(token)"
+    }
+}
+
+// MARK: - Home Feed Order & Startup Default Customizer
+
+public struct BrowseFeedOrderSheetView: View {
+    @Bindable var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var orderedFeeds: [FeedSource] = []
+    @State private var hiddenFeeds: Set<FeedSource> = []
+
+    public init(store: AppStore) {
+        self.store = store
+    }
+
+    private var l10n: L10n { store.l10n }
+
+    private var firstVisibleFeed: FeedSource? {
+        orderedFeeds.first(where: { !hiddenFeeds.contains($0) })
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(Array(orderedFeeds.enumerated()), id: \.element.id) { index, source in
+                        let isHidden = hiddenFeeds.contains(source)
+                        let isDefault = (source == firstVisibleFeed)
+                        HStack(spacing: 12) {
+                            Image(systemName: source.systemImage)
+                                .foregroundStyle(isHidden ? Color.secondary : Color.accentColor)
+                                .frame(width: 22)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(l10n.feedTitle(source))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(isHidden ? .secondary : .primary)
+                                    if isDefault {
+                                        Text(l10n.t(en: "Startup", zhHans: "启动默认", zhHant: "啟動預設", ja: "起動デフォルト"))
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .foregroundStyle(Color.accentColor)
+                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text(feedSubtitle(source))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            HStack(spacing: 4) {
+                                Button {
+                                    moveFeed(at: index, direction: -1)
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 28, height: 28)
+                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(index == 0)
+
+                                Button {
+                                    moveFeed(at: index, direction: 1)
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 28, height: 28)
+                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(index == orderedFeeds.count - 1)
+
+                                Button {
+                                    toggleVisibility(source)
+                                } label: {
+                                    Image(systemName: isHidden ? "eye.slash" : "eye")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isHidden ? Color.secondary : Color.accentColor)
+                                        .frame(width: 28, height: 28)
+                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!isHidden && orderedFeeds.filter { !hiddenFeeds.contains($0) }.count <= 1)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .onMove { indices, newOffset in
+                        orderedFeeds.move(fromOffsets: indices, toOffset: newOffset)
+                        persistChanges()
+                    }
+                } header: {
+                    Text(l10n.t(en: "Feed Order", zhHans: "首页频道顺序", zhHant: "首頁頻道順序", ja: "フィードの表示順"))
+                } footer: {
+                    Text(l10n.t(
+                        en: "Drag rows or tap arrows to reorder. The first visible feed opens automatically when the app launches. At least one feed must remain visible.",
+                        zhHans: "拖动行或点击上下箭头调整顺序，排在第一位的可见频道将作为 App 启动时的默认首页。至少需保留 1 个可见频道。",
+                        zhHant: "拖動列或點擊上下箭頭調整順序，排在第一位的顯示頻道將作為 App 啟動時的預設首頁。至少需保留 1 個顯示頻道。",
+                        ja: "ドラッグまたは矢印で並び替えます。先頭の表示フィードが起動時のデフォルト画面になります。"
+                    ))
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        ComicHaptics.selection()
+                        orderedFeeds = FeedSource.allCases
+                        hiddenFeeds = []
+                        persistChanges()
+                    } label: {
+                        Label(
+                            l10n.t(en: "Reset to Default Order", zhHans: "恢复默认顺序", zhHant: "恢復預設順序", ja: "デフォルト順に戻す"),
+                            systemImage: "arrow.counterclockwise"
+                        )
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle(l10n.t(en: "Home Feeds", zhHans: "首页频道与默认页", zhHant: "首頁頻道與預設頁", ja: "ホームフィード"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(l10n.done) { dismiss() }
+                }
+            }
+            .onAppear {
+                orderedFeeds = store.settings.normalizedFeedOrder
+                hiddenFeeds = Set(store.settings.hiddenFeedSources)
+            }
+        }
+    }
+
+    private func moveFeed(at index: Int, direction: Int) {
+        let target = index + direction
+        guard target >= 0 && target < orderedFeeds.count else { return }
+        ComicHaptics.selection()
+        orderedFeeds.swapAt(index, target)
+        persistChanges()
+    }
+
+    private func toggleVisibility(_ source: FeedSource) {
+        let visibleCount = orderedFeeds.filter { !hiddenFeeds.contains($0) }.count
+        if hiddenFeeds.contains(source) {
+            hiddenFeeds.remove(source)
+        } else if visibleCount > 1 {
+            hiddenFeeds.insert(source)
+        }
+        ComicHaptics.selection()
+        persistChanges()
+    }
+
+    private func persistChanges() {
+        let newOrder = orderedFeeds
+        let newHidden = orderedFeeds.filter { hiddenFeeds.contains($0) }
+        Task {
+            await store.updateSettings {
+                $0.browseFeedOrder = newOrder
+                $0.hiddenFeedSources = newHidden
+            }
+        }
+    }
+
+    private func feedSubtitle(_ source: FeedSource) -> String {
+        switch source {
+        case .latest: l10n.t(en: "All latest galleries", zhHans: "全站最新上传画廊", zhHant: "全站最新上傳畫廊", ja: "新着ギャラリー一覧")
+        case .popular: l10n.t(en: "Currently popular galleries", zhHans: "近期高热度人气画廊", zhHant: "近期高熱度人氣畫廊", ja: "現在人気のギャラリー")
+        case .toplist: l10n.t(en: "Yesterday / Month / Year / All Time", zhHans: "昨日 / 近一月 / 近一年 / 总榜", zhHant: "昨日 / 近一月 / 近一年 / 總榜", ja: "昨日・月間・年間・総合ランキング")
+        case .watched: l10n.t(en: "Subscribed tags & artists", zhHans: "已订阅标签与画师动态", zhHant: "已訂閱標籤與畫師動態", ja: "ウォッチ中のタグ・作家")
+        }
     }
 }

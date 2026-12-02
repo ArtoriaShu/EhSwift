@@ -98,4 +98,44 @@ public struct L10n: Sendable, Equatable {
     public var localScope: String { t(en: "Local", zhHans: "本地收藏", zhHant: "本地收藏", ja: "ローカル") }
     public var languageLabel: String { t(en: "App Language", zhHans: "应用语言", zhHant: "應用程式語言", ja: "アプリ言語") }
     public var imageLimitsTitle: String { t(en: "Image Viewing Limits", zhHans: "图片配额 (Image Limits)", zhHant: "圖片配額 (Image Limits)", ja: "画像閲覧上限 (Image Limits)") }
+
+    public func galleryLanguageTitle(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "japanese": t(en: "Japanese", zhHans: "日语", zhHant: "日語", ja: "日本語")
+        case "chinese": t(en: "Chinese", zhHans: "中文", zhHant: "中文", ja: "中国語")
+        case "english": t(en: "English", zhHans: "英语", zhHant: "英語", ja: "英語")
+        case "korean": t(en: "Korean", zhHans: "韩语", zhHant: "韓語", ja: "韓国語")
+        case "french": t(en: "French", zhHans: "法语", zhHant: "法語", ja: "フランス語")
+        case "german": t(en: "German", zhHans: "德语", zhHant: "德語", ja: "ドイツ語")
+        case "spanish": t(en: "Spanish", zhHans: "西班牙语", zhHant: "西班牙語", ja: "スペイン語")
+        case "russian": t(en: "Russian", zhHans: "俄语", zhHant: "俄語", ja: "ロシア語")
+        case "speechless": t(en: "Speechless", zhHans: "无字", zhHant: "無字", ja: "セリフなし")
+        default: raw
+        }
+    }
+
+    public func readingDirectionTitle(_ dir: ReadingDirection) -> String {
+        switch dir {
+        case .leftToRight: t(en: "Left to Right", zhHans: "从左到右", zhHant: "從左到右", ja: "左から右")
+        case .rightToLeft: t(en: "Right to Left", zhHans: "从右到左", zhHant: "從右到左", ja: "右から左")
+        case .verticalWebtoon: t(en: "Vertical Webtoon", zhHans: "纵向条漫", zhHant: "縱向條漫", ja: "縦スクロール")
+        case .dualPageLTR: t(en: "Dual Page (LTR)", zhHans: "双页（左到右）", zhHant: "雙頁（左到右）", ja: "見開き（左→右）")
+        case .dualPageRTL: t(en: "Dual Page (RTL)", zhHans: "双页（右到左）", zhHant: "雙頁（右到左）", ja: "見開き（右→左）")
+        }
+    }
+
+    public func favoritesLayoutTitle(_ layout: FavoritesLayout) -> String {
+        switch layout {
+        case .grid2: t(en: "2-Column Grid", zhHans: "双列网格", zhHant: "雙欄網格", ja: "2列グリッド")
+        case .grid3: t(en: "3-Column Compact", zhHans: "三列紧凑", zhHant: "三欄緊湊", ja: "3列コンパクト")
+        case .detailedList: t(en: "Detailed List", zhHans: "详细列表", zhHant: "詳細列表", ja: "詳細リスト")
+        }
+    }
+
+    public func favoritesViewStyleTitle(_ style: FavoritesViewStyle) -> String {
+        switch style {
+        case .folderDrawer: t(en: "Direct Grid + Folder Picker", zhHans: "分组抽屉直出", zhHant: "分組抽屜直出", ja: "フォルダー切替＋直表示")
+        case .albumBookshelf: t(en: "Folder Bookshelf", zhHans: "相簿文件夹书架", zhHant: "相簿資料夾書架", ja: "アルバム風フォルダー")
+        }
+    }
 }

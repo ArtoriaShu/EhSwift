@@ -9,6 +9,8 @@ public struct DetailView: View {
     let gallery: GallerySummary
     let heroNamespace: Namespace.ID
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     @State private var showInspectorSheet = false
     @State private var showAllCommentsSheet = false
     @State private var showArchiveSheet = false
@@ -240,17 +242,22 @@ public struct DetailView: View {
         }
     }
 
-    // MARK: - Responsive Header (Stacks at Accessibility XXXL via ViewThatFits)
+    // MARK: - Responsive Header (Portrait Left Cover + Right Metadata; Stacks Only at Accessibility Sizes)
 
+    @ViewBuilder
     private var headerSection: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 16) {
-                coverArtView.frame(width: 130, height: 184)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 12) {
+                coverArtView
+                    .frame(width: 170, height: 240)
                 headerTextColumn
             }
-            VStack(alignment: .leading, spacing: 12) {
-                coverArtView.frame(height: 220)
+        } else {
+            HStack(alignment: .top, spacing: 14) {
+                coverArtView
+                    .frame(width: 124, height: 176)
                 headerTextColumn
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -307,8 +314,9 @@ public struct DetailView: View {
             }
 
             if let fav = favoriteRecord {
+                let localSuffix = store.l10n.t(en: " · Local", zhHans: " · 本地", zhHant: " · 本機", ja: " · ローカル")
                 Label(
-                    "\(store.favoriteCategoryName(for: fav.categoryIndex))\(fav.isSyncedWithRemote ? "" : " · Local")",
+                    "\(store.favoriteCategoryName(for: fav.categoryIndex))\(fav.isSyncedWithRemote ? "" : localSuffix)",
                     systemImage: "heart.fill"
                 )
                 .font(.caption)
@@ -331,6 +339,8 @@ public struct DetailView: View {
                 }
                 Label(label, systemImage: "book.pages")
                     .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -339,16 +349,6 @@ public struct DetailView: View {
             favoriteActionControl
 
             offlineActionButton
-
-            Button {
-                showArchiveSheet = true
-            } label: {
-                Image(systemName: "archivebox")
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .accessibilityLabel(store.l10n.archiveDownload)
         }
     }
 
@@ -489,16 +489,22 @@ public struct DetailView: View {
             showInspectorSheet = true
         } label: {
             HStack(spacing: 12) {
-                metaPill(title: "Pages", value: "\(displayGallery.pageCount)")
+                metaPill(
+                    title: store.l10n.t(en: "Pages", zhHans: "页数", zhHant: "頁數", ja: "ページ数"),
+                    value: "\(displayGallery.pageCount)"
+                )
                 Divider().frame(height: 28)
                 metaPill(
-                    title: "Size",
+                    title: store.l10n.t(en: "Size", zhHans: "大小", zhHant: "大小", ja: "サイズ"),
                     value: displayGallery.fileSizeBytes > 0
                         ? ByteCountFormatter.string(fromByteCount: displayGallery.fileSizeBytes, countStyle: .file)
                         : "—"
                 )
                 Divider().frame(height: 28)
-                metaPill(title: "Language", value: displayGallery.language)
+                metaPill(
+                    title: store.l10n.t(en: "Language", zhHans: "语言", zhHant: "語言", ja: "言語"),
+                    value: store.l10n.galleryLanguageTitle(displayGallery.language)
+                )
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption)
@@ -658,7 +664,12 @@ public struct DetailView: View {
                 Text(comment.author)
                     .font(.caption.weight(.semibold))
                 Spacer()
-                Text("Score \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")")
+                Text(store.l10n.t(
+                    en: "Score \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                    zhHans: "评分 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                    zhHant: "評分 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                    ja: "評価 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")"
+                ))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

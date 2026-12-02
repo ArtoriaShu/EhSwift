@@ -1220,4 +1220,28 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.showReaderHUDStatus = try c.decodeIfPresent(Bool.self, forKey: .showReaderHUDStatus) ?? defaults.showReaderHUDStatus
         self.commentScoreThreshold = try c.decodeIfPresent(Int.self, forKey: .commentScoreThreshold) ?? defaults.commentScoreThreshold
     }
+
+    /// Deduplicated complete feed ordering preserving user order and appending any missing feeds.
+    public var normalizedFeedOrder: [FeedSource] {
+        var result: [FeedSource] = []
+        for source in browseFeedOrder where !result.contains(source) {
+            result.append(source)
+        }
+        for source in FeedSource.allCases where !result.contains(source) {
+            result.append(source)
+        }
+        return result
+    }
+
+    /// Ordered visible feed tabs on Browse (always guarantees at least one visible feed).
+    public var visibleFeedOrder: [FeedSource] {
+        let hiddenSet = Set(hiddenFeedSources)
+        let visible = normalizedFeedOrder.filter { !hiddenSet.contains($0) }
+        return visible.isEmpty ? [normalizedFeedOrder.first ?? .latest] : visible
+    }
+
+    /// The first visible feed becomes the startup default feed on launch.
+    public var defaultStartupFeed: FeedSource {
+        visibleFeedOrder.first ?? .latest
+    }
 }

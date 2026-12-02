@@ -427,6 +427,32 @@ struct EHLiveServiceTests {
         #expect(decoded.pageCacheMaxAgeMinutes == 60)
         #expect(decoded.downloadConcurrency == 3)
         #expect(decoded.downloadDelayMs == 1000)
+        #expect(decoded.normalizedFeedOrder == FeedSource.allCases)
+        #expect(decoded.defaultStartupFeed == .latest)
+        #expect(decoded.favoritesLayout == .grid2)
+        #expect(decoded.favoritesViewStyle == .folderDrawer)
+    }
+
+    @Test("AppSettings feed order normalization, hidden feed guard, and favorites display preferences persist")
+    func customFeedOrderAndFavoritesSettings() throws {
+        var settings = AppSettings()
+        settings.browseFeedOrder = [.toplist, .popular, .toplist]
+        settings.hiddenFeedSources = [.toplist, .watched]
+        settings.favoritesLayout = .grid3
+        settings.favoritesViewStyle = .albumBookshelf
+
+        let data = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        #expect(decoded.normalizedFeedOrder == [.toplist, .popular, .latest, .watched])
+        #expect(decoded.visibleFeedOrder == [.popular, .latest])
+        #expect(decoded.defaultStartupFeed == .popular)
+        #expect(decoded.favoritesLayout == .grid3)
+        #expect(decoded.favoritesViewStyle == .albumBookshelf)
+
+        var allHidden = decoded
+        allHidden.hiddenFeedSources = FeedSource.allCases
+        #expect(allHidden.visibleFeedOrder == [.toplist])
+        #expect(allHidden.defaultStartupFeed == .toplist)
     }
 
     @Test("TagTranslationService uses runtime-downloaded EhTagTranslation JSON with persistence, autocomplete, and clear")

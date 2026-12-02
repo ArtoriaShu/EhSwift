@@ -12,6 +12,8 @@ public struct GalleryCardContent: View {
     let isFavorited: Bool
     let progress: ReadingProgress?
     let downloadStatus: OfflineTaskStatus?
+    let showRankBadge: Bool
+    let languageLabel: String?
     let heroNamespace: Namespace.ID
     let attachHeroSource: Bool
 
@@ -24,6 +26,8 @@ public struct GalleryCardContent: View {
         isFavorited: Bool,
         progress: ReadingProgress?,
         downloadStatus: OfflineTaskStatus?,
+        showRankBadge: Bool = false,
+        languageLabel: String? = nil,
         heroNamespace: Namespace.ID,
         attachHeroSource: Bool
     ) {
@@ -35,6 +39,8 @@ public struct GalleryCardContent: View {
         self.isFavorited = isFavorited
         self.progress = progress
         self.downloadStatus = downloadStatus
+        self.showRankBadge = showRankBadge
+        self.languageLabel = languageLabel
         self.heroNamespace = heroNamespace
         self.attachHeroSource = attachHeroSource
     }
@@ -103,7 +109,7 @@ public struct GalleryCardContent: View {
                         .foregroundStyle(.orange)
                     Text("\(gallery.pageCount) P")
                         .monospacedDigit()
-                    Text(gallery.language)
+                    Text(languageLabel ?? gallery.language)
                         .lineLimit(1)
                     Spacer()
                     statusIcons
@@ -147,7 +153,7 @@ public struct GalleryCardContent: View {
                     .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
 
                 HStack(spacing: 4) {
-                    Text(gallery.language)
+                    Text(languageLabel ?? gallery.language)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: "star.fill")
@@ -234,7 +240,7 @@ public struct GalleryCardContent: View {
 
     @ViewBuilder
     private var rankBadgeOverlay: some View {
-        if let rank = gallery.rankPosition {
+        if showRankBadge, let rank = gallery.rankPosition {
             let tint: Color = switch rank {
             case 1: Color(red: 0.96, green: 0.74, blue: 0.14)
             case 2: Color(red: 0.74, green: 0.77, blue: 0.82)

@@ -159,6 +159,7 @@ public struct ReaderContainerView: View {
                         previewThumbnails: previewThumbnails,
                         showStatusHUD: store.settings.showReaderHUDStatus,
                         isOfflineLocal: isCurrentPageOffline,
+                        l10n: store.l10n,
                         currentPageIndex: $currentPageIndex
                     )
                     .transition(ComicMotion.chromeTransition(edge: .bottom, reduceMotion: reduceMotion))

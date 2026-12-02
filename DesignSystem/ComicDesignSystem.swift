@@ -214,10 +214,12 @@ public extension Color {
 public struct SyntheticCoverArtwork: View {
     let gallery: GallerySummary
     let badgeText: String?
+    let showsOverlayLabels: Bool
 
-    public init(gallery: GallerySummary, badgeText: String? = nil) {
+    public init(gallery: GallerySummary, badgeText: String? = nil, showsOverlayLabels: Bool = true) {
         self.gallery = gallery
         self.badgeText = badgeText
+        self.showsOverlayLabels = showsOverlayLabels
     }
 
     private var primaryColor: Color {
@@ -251,30 +253,32 @@ public struct SyntheticCoverArtwork: View {
                     .allowsHitTesting(false)
                 }
 
-                LinearGradient(
-                    colors: [.clear, .clear, .black.opacity(gallery.coverURL != nil ? 0.68 : 0.18)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                if showsOverlayLabels {
+                    LinearGradient(
+                        colors: [.clear, .clear, .black.opacity(gallery.coverURL != nil ? 0.72 : 0.42)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
 
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(gallery.category.displayName.uppercased())
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.90))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        Text(badgeText ?? "\(gallery.pageCount) P")
-                            .font(.caption.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                    HStack(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(gallery.category.displayName.uppercased())
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            Text(badgeText ?? "\(gallery.pageCount) P")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+                    .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 8)
-                .accessibilityHidden(true)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()

@@ -34,7 +34,14 @@ struct ReaderTopGlassBar: View {
                     Text(gallery.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text("Page \(currentPageIndex + 1) / \(gallery.pageCount) · \(effectiveDirection.displayName)")
+                    Text(
+                        l10n.t(
+                            en: "Page \(currentPageIndex + 1) / \(gallery.pageCount) · \(l10n.readingDirectionTitle(effectiveDirection))",
+                            zhHans: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 页 · \(l10n.readingDirectionTitle(effectiveDirection))",
+                            zhHant: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 頁 · \(l10n.readingDirectionTitle(effectiveDirection))",
+                            ja: "\(currentPageIndex + 1) / \(gallery.pageCount) ページ · \(l10n.readingDirectionTitle(effectiveDirection))"
+                        )
+                    )
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -60,63 +67,52 @@ struct ReaderTopGlassBar: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .comicGlassChrome(in: Capsule(), interactive: false)
 
-            Button(action: onToggleAutoRead) {
-                Image(systemName: isAutoReading ? "pause.fill" : "play.fill")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(isAutoReading ? Color.accentColor : Color.primary)
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-            .comicGlassChrome(in: Circle(), interactive: true)
-            .accessibilityLabel(
-                isAutoReading
-                    ? l10n.t(en: "Pause auto-read", zhHans: "暂停自动翻页", zhHant: "暫停自動翻頁", ja: "自動ページ送りを一時停止")
-                    : l10n.t(en: "Start auto-read", zhHans: "开始自动翻页", zhHant: "開始自動翻頁", ja: "自動ページ送りを開始")
-            )
-
-            Button {
-                ComicHaptics.selection()
-                onShareCurrentPage()
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-            .comicGlassChrome(in: Circle(), interactive: true)
-            .accessibilityLabel(
-                l10n.t(en: "Save or share current page", zhHans: "保存或分享当前页", zhHant: "儲存或分享目前頁面", ja: "現在のページを保存・共有")
-            )
-
-            Button {
-                ComicHaptics.selection()
-                showQuickSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-            .comicGlassChrome(in: Circle(), interactive: true)
-            .accessibilityLabel(l10n.t(en: "Reader settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"))
-            .popover(isPresented: $showQuickSettings, arrowEdge: .top) {
-                ReaderQuickSettingsPopover(
-                    store: store,
-                    isAutoReading: isAutoReading,
-                    onToggleAutoRead: {
-                        onToggleAutoRead()
-                    },
-                    onShareCurrentPage: {
-                        showQuickSettings = false
-                        onShareCurrentPage()
-                    },
-                    onReloadCurrentPage: {
-                        showQuickSettings = false
-                        onReloadCurrentPage()
-                    }
+            HStack(spacing: 2) {
+                Button(action: onToggleAutoRead) {
+                    Image(systemName: isAutoReading ? "pause.fill" : "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isAutoReading ? Color.accentColor : Color.primary)
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    isAutoReading
+                        ? l10n.t(en: "Pause auto-read", zhHans: "暂停自动翻页", zhHant: "暫停自動翻頁", ja: "自動ページ送りを一時停止")
+                        : l10n.t(en: "Start auto-read", zhHans: "开始自动翻页", zhHant: "開始自動翻頁", ja: "自動ページ送りを開始")
                 )
-                .presentationCompactAdaptation(.popover)
+
+                Button {
+                    ComicHaptics.selection()
+                    showQuickSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(l10n.t(en: "Reader settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"))
+                .popover(isPresented: $showQuickSettings, arrowEdge: .top) {
+                    ReaderQuickSettingsPopover(
+                        store: store,
+                        isAutoReading: isAutoReading,
+                        onToggleAutoRead: {
+                            onToggleAutoRead()
+                        },
+                        onShareCurrentPage: {
+                            showQuickSettings = false
+                            onShareCurrentPage()
+                        },
+                        onReloadCurrentPage: {
+                            showQuickSettings = false
+                            onReloadCurrentPage()
+                        }
+                    )
+                    .presentationCompactAdaptation(.popover)
+                }
             }
+            .padding(.horizontal, 3)
+            .padding(.vertical, 2)
+            .comicGlassChrome(in: Capsule(), interactive: true)
         }
     }
 }
@@ -438,6 +434,7 @@ struct ReaderBottomGlassBar: View {
     let previewThumbnails: [Int: GalleryPreviewThumbnail]
     let showStatusHUD: Bool
     let isOfflineLocal: Bool
+    let l10n: L10n
     @Binding var currentPageIndex: Int
 
     private var isRTL: Bool {
@@ -484,19 +481,26 @@ struct ReaderBottomGlassBar: View {
             if showStatusHUD {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     HStack(spacing: 8) {
-                        Text(isRTL ? "p. \(gallery.pageCount) ← p. 1" : "p. 1 → p. \(gallery.pageCount)")
+                        Text(isRTL
+                             ? l10n.t(en: "p. \(gallery.pageCount) ← p. 1", zhHans: "第 \(gallery.pageCount) 页 ← 第 1 页", zhHant: "第 \(gallery.pageCount) 頁 ← 第 1 頁", ja: "\(gallery.pageCount)P ← 1P")
+                             : l10n.t(en: "p. 1 → p. \(gallery.pageCount)", zhHans: "第 1 页 → 第 \(gallery.pageCount) 页", zhHant: "第 1 頁 → 第 \(gallery.pageCount) 頁", ja: "1P → \(gallery.pageCount)P"))
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
 
                         if isOfflineLocal {
-                            Text("· Offline")
+                            Text(l10n.t(en: "· Offline", zhHans: "· 离线", zhHant: "· 離線", ja: "· オフライン"))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.green)
                         }
 
                         Spacer()
 
-                        Text("Page \(currentPageIndex + 1) / \(gallery.pageCount)")
+                        Text(l10n.t(
+                            en: "Page \(currentPageIndex + 1) / \(gallery.pageCount)",
+                            zhHans: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 页",
+                            zhHant: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 頁",
+                            ja: "\(currentPageIndex + 1) / \(gallery.pageCount) P"
+                        ))
                             .font(.caption.monospacedDigit().weight(.semibold))
 
                         Text("·")
@@ -595,27 +599,23 @@ private struct ReaderThumbnailJumpStrip: View {
                                 ComicHaptics.selection()
                             }
                         } label: {
-                            ZStack(alignment: .bottom) {
+                            VStack(spacing: 4) {
                                 EHPreviewThumbnailView(
                                     gallery: gallery,
                                     pageIndex: idx,
                                     thumbnail: previewThumbnails[idx]
                                 )
+                                .frame(width: 44, height: 60)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.22), lineWidth: isSelected ? 2 : 0.75)
+                                )
 
                                 Text("\(idx + 1)")
-                                    .font(.system(size: 10, weight: isSelected ? .bold : .semibold).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Color.black.opacity(0.62), in: Capsule())
-                                    .padding(.bottom, 3)
+                                    .font(.system(size: 10, weight: isSelected ? .bold : .medium).monospacedDigit())
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                             }
-                            .frame(width: 38, height: 52)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.22), lineWidth: isSelected ? 2 : 0.75)
-                            )
                         }
                         .buttonStyle(.plain)
                         .id(idx)
