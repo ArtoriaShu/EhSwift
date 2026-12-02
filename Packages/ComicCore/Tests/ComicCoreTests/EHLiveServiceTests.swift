@@ -64,12 +64,16 @@ struct EHLiveServiceTests {
         await #expect(throws: ComicServiceError.sessionExpired) {
             try await fetchWatched()
         }
+        #expect(await service.currentSessionStatus() == .expired(username: "Test", endpointHost: "e-hentai.org"))
+        try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "expired", username: "Test"))
         await #expect(throws: ComicServiceError.sessionExpired) {
             try await service.fetchImageLimits()
         }
+        #expect(await service.currentSessionStatus() == .expired(username: "Test", endpointHost: "e-hentai.org"))
 
         try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", username: "Test"))
         let quota = try await service.fetchImageLimits()
+        #expect(await service.currentSessionStatus() == .authorized(username: "Test", endpointHost: "e-hentai.org", expiresAt: nil))
         #expect(quota.ipStatus == .normal)
         #expect(quota.currentUsage == nil)
         #expect(quota.maxLimit == nil)
@@ -87,6 +91,90 @@ struct EHLiveServiceTests {
         let nextPage = try await fetchWatched(cursor: emptyPage.nextCursor)
         #expect(nextPage.items.map(\.id) == ["98"])
         #expect(nextPage.items.first?.isWatched == true)
+    }
+
+    @Test("Cloud favorites retain an empty page cursor and reject failed writes")
+    func cloudFavoritesPaginationAndWrites() async throws {
+        try await withCatalogFixture { service in
+            try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", username: "Test"))
+            let first = try await service.fetchCloudFavorites(categoryIndex: nil)
+            #expect(first.items.isEmpty)
+            #expect(first.nextCursor == "100")
+
+            let second = try await service.fetchCloudFavorites(categoryIndex: nil, cursor: first.nextCursor)
+            #expect(second.items.map(\.id) == ["1", "2", "3"])
+
+            await #expect(throws: ComicServiceError.serviceBlocked(reason: "Cloud favorites update returned HTTP 500.")) {
+                try await service.updateCloudFavorite(galleryID: "1", categoryIndex: 0)
+            }
+            await #expect(throws: ComicServiceError.serviceBlocked(reason: "Favorite category is full.")) {
+                try await service.updateCloudFavorite(galleryID: "2", categoryIndex: 0)
+            }
+            try await service.updateCloudFavorite(galleryID: "3", categoryIndex: 0)
+            #expect(await service.currentSessionStatus() == .authorized(username: "Test", endpointHost: "e-hentai.org", expiresAt: nil))
+        }
+    }
+
+    @Test("Cached and partial list rows are hydrated before applying exact block rules", arguments: ["e-hentai.org", "exhentai.org"])
+    func hydratesBlockedCatalog(host: String) async throws {
+        try await withCatalogFixture { service in
+            try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", igneous: "example", username: "Test", host: host))
+
+            func fetch(_ rules: [ContentBlockRule]) async throws -> GalleryPageResult {
+                try await service.fetchGalleries(
+                    source: .latest,
+                    filter: SearchFilter(),
+                    toplistTimeframe: .allTime,
+                    cursor: nil,
+                    pageSize: 10,
+                    blockRules: rules
+                )
+            }
+
+            let unfiltered = try await fetch([])
+            #expect(unfiltered.items.map(\.id) == ["1", "2", "3"])
+            #expect(unfiltered.items.first { $0.id == "1" }?.uploader == "unknown")
+            #expect(unfiltered.items.first { $0.id == "2" }?.tags.map(\.id) == ["language:english"])
+
+            let rules = [
+                ContentBlockRule(kind: .uploaderExact, pattern: "BlockedUploader"),
+                ContentBlockRule(kind: .tagExact, pattern: "artist:blocked")
+            ]
+            let filtered = try await fetch(rules)
+            #expect(filtered.items.map(\.id) == ["3"])
+            let refreshed = try await fetch(rules)
+            #expect(refreshed.items.map(\.id) == ["3"])
+        }
+    }
+
+    @Test("Direct E-Hentai gallery keeps its site through subsequent preview and image requests")
+    func crossSiteGalleryPreviewAndImage() async throws {
+        try await withCatalogFixture { service in
+            try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", igneous: "example", username: "Test", host: "exhentai.org"))
+            let ref = EHGalleryRef(gid: 1, token: "abcdef0123", host: "e-hentai.org")
+            let detail = try await service.openGalleryByRef(ref)
+            #expect(detail.summary.pageCount == 40)
+
+            let asset = try await service.fetchPageAsset(galleryID: ref.idString, pageIndex: 20)
+            #expect(asset.pageIndex == 20)
+            #expect(EHLiveService.isValidRasterImageData(asset.data))
+            #expect(await service.cachedPreviewThumbnails(galleryID: ref.idString)[20]?.imageURL.host() == "ehgt.org")
+        }
+    }
+
+    private func withCatalogFixture(_ run: (EHLiveService) async throws -> Void) async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CatalogRepairFixtureURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let service = EHLiveService(
+            credentialStore: InMemoryCredentialStore(),
+            session: session,
+            pageCache: EHPageCache(directoryURL: cacheDirectory)
+        )
+        try await run(service)
     }
 
     @Test("Quota parser handles the account layout and IP resolution restriction")
@@ -124,6 +212,22 @@ struct EHLiveServiceTests {
         #expect(missingCost.resetCostGP == nil)
 
         #expect(EHHTMLParser.parseImageLimits(html: "<div class=\"homebox\"><h2>Image Limits</h2></div>") == nil)
+
+        let resetFeeHTML = """
+        <p>35 Credits</p>
+        <div class="homebox">
+          <p><strong>145</strong> towards a limit of <strong>5,000</strong></p>
+          <p>Reset Cost: 1,250 GP</p>
+        </div>
+        """
+        let resetFee = try #require(EHHTMLParser.parseImageLimits(html: resetFeeHTML))
+        #expect(resetFee.resetCostGP == 1250)
+        #expect(resetFee.currentGP == nil)
+
+        let balanceHTML = "<p>Current Funds: <strong>35 Credits</strong> &nbsp; <strong>12,400 GP</strong></p>" + resetFeeHTML
+        let balances = try #require(EHHTMLParser.parseImageLimits(html: balanceHTML))
+        #expect(balances.currentCredits == "35 Credits")
+        #expect(balances.currentGP == "12,400 GP")
     }
 
     @Test("EHHTMLParser parses detail /s/ page links, comments, and refuses to bypass Content Warning")
@@ -1058,4 +1162,96 @@ private final class AccountFixtureURLProtocol: URLProtocol, @unchecked Sendable 
     }
 
     override func stopLoading() {}
+}
+
+private final class CatalogRepairFixtureURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host() else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let status: Int
+        let body: Data
+        var contentType = "text/html"
+        switch (request.httpMethod, host, url.path, url.query()) {
+        case ("GET", "e-hentai.org", "/favorites.php", nil):
+            status = 200
+            body = Data(#"<a id="unext" href="https://e-hentai.org/favorites.php?next=100">Next</a><p>No hits found</p>"#.utf8)
+        case ("GET", "e-hentai.org", "/favorites.php", "next=100"),
+             ("GET", "e-hentai.org", "/", "f_cats=0"),
+             ("GET", "exhentai.org", "/", "f_cats=0"):
+            status = 200
+            body = Data(Self.catalogHTML(host: host).utf8)
+        case ("POST", "e-hentai.org", "/gallerypopups.php", _):
+            let gid = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "gid" }?.value
+            switch gid {
+            case "1":
+                status = 500
+                body = Data("<h1>Internal server error</h1>".utf8)
+            case "2":
+                status = 200
+                body = Data(#"<p class="br">Favorite category is full.</p>"#.utf8)
+            default:
+                status = 200
+                body = Data("<p>Changes applied.</p>".utf8)
+            }
+        case ("POST", "api.e-hentai.org", "/api.php", nil),
+             ("POST", "exhentai.org", "/api.php", nil):
+            if host == "exhentai.org", request.value(forHTTPHeaderField: "Cookie")?.contains("igneous=example") != true {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            status = 200
+            contentType = "application/json"
+            body = Data("""
+            {"gmetadata":[
+              {"gid":1,"token":"abcdef0123","title":"First","category":"Non-H","uploader":"BlockedUploader","tags":[]},
+              {"gid":2,"token":"abcdef0123","title":"Second","category":"Non-H","uploader":"Uploader","tags":["language:english","artist:blocked"]},
+              {"gid":3,"token":"abcdef0123","title":"Third","category":"Non-H","uploader":"Uploader","tags":[]}
+            ]}
+            """.utf8)
+        case ("GET", "e-hentai.org", "/g/1/abcdef0123", nil):
+            status = 200
+            body = Data("""
+            <h1 id="gn">First</h1><div id="gdd"><table><tr><td>Length:</td><td class="gdt2">40 pages</td></tr></table></div>
+            <a href="https://e-hentai.org/s/abcdef0123/1-1"><img src="https://ehgt.org/1.webp"></a>
+            """.utf8)
+        case ("GET", "e-hentai.org", "/g/1/abcdef0123", "p=1"):
+            status = 200
+            body = Data(#"<a href="https://e-hentai.org/s/abcdef0123/1-21"><img src="https://ehgt.org/21.webp"></a>"#.utf8)
+        case ("GET", "e-hentai.org", "/s/abcdef0123/1-21", nil):
+            status = 200
+            body = Data(#"<img id="img" src="https://ehgt.org/21.png">"#.utf8)
+        case ("GET", "ehgt.org", "/21.png", nil):
+            status = 200
+            contentType = "image/png"
+            body = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWioAAAAASUVORK5CYII=")!
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": contentType])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    private static func catalogHTML(host: String) -> String {
+        let rows = (1...3).map { id in
+            let partialTags = id == 2 ? #"<div class="gt" title="language:english">english</div>"# : ""
+            return """
+            <tr><td><div class="cn ct9">Non-H</div></td><td><img src="https://ehgt.org/sample.webp"></td>
+            <td><a href="https://\(host)/g/\(id)/abcdef0123/"><div class="glink">Gallery \(id)</div>\(partialTags)</a></td></tr>
+            """
+        }.joined()
+        return #"<table class="itg gltc">"# + rows + "</table>"
+    }
 }

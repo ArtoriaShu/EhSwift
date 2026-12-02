@@ -1037,27 +1037,12 @@ public enum EHHTMLParser {
             resetCost = nil
         }
 
-        // Parse funds strictly from Credits/GP funds block (avoid confusing Reset Cost GP with user's GP balance)
-        var currentGP: String?
-        var currentCredits: String?
-        if let fundsRegex = try? NSRegularExpression(pattern: #"([\d,]+)\s*Credits\s*.*?([\d,]+)\s*GP"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-           let match = fundsRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           let crRange = Range(match.range(at: 1), in: html),
-           let gpRange = Range(match.range(at: 2), in: html) {
-            currentCredits = "\(html[crRange]) Credits"
-            currentGP = "\(html[gpRange]) GP"
-        } else if let fundsRegex = try? NSRegularExpression(pattern: #"Current Funds[^<]*?([\d,]+)\s*GP[^<]*?([\d,]+)\s*Credits"#, options: [.caseInsensitive]),
-                  let match = fundsRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-                  let gpRange = Range(match.range(at: 1), in: html),
-                  let crRange = Range(match.range(at: 2), in: html) {
-            currentGP = "\(html[gpRange]) GP"
-            currentCredits = "\(html[crRange]) Credits"
-        } else {
-            currentCredits = firstCapture(in: html, pattern: #"([\d,]+)\s*Credits"#).map { "\($0) Credits" }
-            if let gpBalance = firstCapture(in: html, pattern: #"([\d,]+)\s*GP\s*\["#) {
-                currentGP = "\(gpBalance) GP"
-            }
-        }
+        let funds = firstCapture(
+            in: decodeHTMLEntities(html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)),
+            pattern: #"(?i)\bCurrent Funds\b\s*:?\s*([\d,]+\s*(?:Credits|GP)\b(?:[\s,|/&]+[\d,]+\s*(?:Credits|GP)\b)?)"#
+        ) ?? ""
+        let currentGP = firstCapture(in: funds, pattern: #"(?i)\b([\d,]+)\s*GP\b"#).map { "\($0) GP" }
+        let currentCredits = firstCapture(in: funds, pattern: #"(?i)\b([\d,]+)\s*Credits\b"#).map { "\($0) Credits" }
 
         return ImageLimitsInfo(
             currentUsage: parsedUsed,

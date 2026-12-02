@@ -775,6 +775,9 @@ public struct FavoritesView: View {
                 } description: {
                     Text(message)
                 } actions: {
+                    if store.cloudFavoritesNextCursor != nil {
+                        cloudFavoritesLoadMoreButton
+                    }
                     Button(l10n.refresh) {
                         Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
                     }
@@ -806,6 +809,18 @@ public struct FavoritesView: View {
                     isCloud: true
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private var cloudFavoritesLoadMoreButton: some View {
+        if store.isLoadingMoreCloudFavorites {
+            ProgressView(l10n.t(en: "Loading more…", zhHans: "加载更多…", zhHant: "載入更多…", ja: "読み込み中…"))
+        } else {
+            Button(l10n.loadMore) {
+                Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: false) }
+            }
+            .buttonStyle(.bordered)
         }
     }
 
@@ -877,14 +892,7 @@ public struct FavoritesView: View {
                 if isCloud, store.cloudFavoritesNextCursor != nil {
                     HStack {
                         Spacer()
-                        if store.isLoadingMoreCloudFavorites {
-                            ProgressView(l10n.t(en: "Loading more…", zhHans: "加载更多…", zhHant: "載入更多…", ja: "読み込み中…"))
-                        } else {
-                            Button(l10n.loadMore) {
-                                Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: false) }
-                            }
-                            .buttonStyle(.bordered)
-                        }
+                        cloudFavoritesLoadMoreButton
                         Spacer()
                     }
                     .padding(.vertical, 8)

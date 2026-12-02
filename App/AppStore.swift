@@ -320,6 +320,7 @@ public final class AppStore {
                 } else {
                     self.showToast(l10n.serviceErrorMessage(error))
                 }
+                await refreshSessionIfExpired(error)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoadingMore = false
@@ -461,6 +462,7 @@ public final class AppStore {
             await refreshCacheStats()
         } catch let error as ComicServiceError {
             detailByID[gallery.id] = .failed(error)
+            await refreshSessionIfExpired(error)
         } catch {
             detailByID[gallery.id] = .failed(.unknown(error.localizedDescription))
         }
@@ -619,17 +621,25 @@ public final class AppStore {
                     combined = existing
                 }
 
-                self.cloudFavoritesNextCursor = page.nextCursor
+                self.cloudFavoritesNextCursor = page.nextCursor == cursor ? nil : page.nextCursor
                 self.isLoadingMoreCloudFavorites = false
                 if combined.isEmpty {
-                    self.cloudFavoritesState = .empty(
+                    let message = if self.cloudFavoritesNextCursor != nil {
+                        l10n.t(
+                            en: "This page is empty. Load the next page to keep looking.",
+                            zhHans: "这一页没有收藏，可以继续加载下一页。",
+                            zhHant: "這一頁沒有收藏，可以繼續載入下一頁。",
+                            ja: "このページにお気に入りはありません。次のページを読み込めます。"
+                        )
+                    } else {
                         l10n.t(
                             en: "No cloud favorites found in this category.",
                             zhHans: "该分组下暂无云端收藏。",
                             zhHant: "此分組下暫無雲端收藏。",
                             ja: "このカテゴリにクラウドお気に入りはありません。"
                         )
-                    )
+                    }
+                    self.cloudFavoritesState = .empty(message)
                 } else {
                     self.cloudFavoritesState = .loaded(combined)
                 }
@@ -641,6 +651,7 @@ public final class AppStore {
                 } else {
                     self.showToast(l10n.serviceErrorMessage(error))
                 }
+                await refreshSessionIfExpired(error)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoadingMoreCloudFavorites = false
@@ -832,10 +843,10 @@ public final class AppStore {
     }
 
     public var activeLiveHost: String {
-        if case .authorized(_, let host, _) = sessionStatus {
-            return host
+        switch sessionStatus {
+        case .authorized(_, let host, _), .expired(_, let host): host
+        case .signedOut, .mockActive: "e-hentai.org"
         }
-        return "e-hentai.org"
     }
 
     public var activeLiveHostLabel: String {
@@ -911,7 +922,16 @@ public final class AppStore {
             sessionStatus = .mockActive
             imageLimits = nil
         } else {
-            sessionStatus = await liveService.currentSessionStatus()
+            let status = await liveService.currentSessionStatus()
+            guard settings.serviceMode == .authorizedProduction else { return }
+            sessionStatus = status
+            if case .expired = status { imageLimits = nil }
+        }
+    }
+
+    private func refreshSessionIfExpired(_ error: ComicServiceError) async {
+        if error == .sessionExpired {
+            await refreshSessionStatus()
         }
     }
 
@@ -924,9 +944,10 @@ public final class AppStore {
             self.imageLimits = try await liveService.fetchImageLimits()
             return nil
         } catch let error as ComicServiceError {
-            if error == .sessionExpired || error == .unauthorized {
+            if error == .unauthorized {
                 imageLimits = nil
             }
+            await refreshSessionIfExpired(error)
             return l10n.serviceErrorMessage(error)
         } catch {
             return LogRedactor.redact(error.localizedDescription)
@@ -1008,6 +1029,11 @@ public final class AppStore {
             }
             ComicHaptics.success()
             return nil
+        } catch let error as ComicServiceError {
+            await refreshSessionIfExpired(error)
+            let message = LogRedactor.redact(l10n.serviceErrorMessage(error))
+            showToast(message)
+            return message
         } catch {
             let msg = LogRedactor.redact(error.localizedDescription)
             showToast(msg)
@@ -1468,6 +1494,11 @@ public final class AppStore {
             showToast(l10n.t(en: "Image viewing limit reset", zhHans: "图片浏览配额已重置", zhHant: "圖片瀏覽配額已重置", ja: "画像閲覧上限をリセットしました"))
             ComicHaptics.success()
             return nil
+        } catch let error as ComicServiceError {
+            await refreshSessionIfExpired(error)
+            let message = LogRedactor.redact(l10n.serviceErrorMessage(error))
+            showToast(message)
+            return message
         } catch {
             let msg = LogRedactor.redact(error.localizedDescription)
             showToast(msg)
@@ -1482,6 +1513,7 @@ public final class AppStore {
         do {
             return .success(try await liveService.fetchMyTags(tagSetNo: tagSetNo))
         } catch let err as ComicServiceError {
+            await refreshSessionIfExpired(err)
             return .failure(err)
         } catch {
             return .failure(.unknown(LogRedactor.redact(error.localizedDescription)))
@@ -1509,6 +1541,7 @@ public final class AppStore {
             showToast(l10n.t(en: "Added \(tag) to My Tags", zhHans: "已添加「\(tag)」到我的标签", zhHant: "已新增「\(tag)」到我的標籤", ja: "「\(tag)」をマイタグに追加しました"))
             return .success(data)
         } catch let err as ComicServiceError {
+            await refreshSessionIfExpired(err)
             return .failure(err)
         } catch {
             return .failure(.unknown(LogRedactor.redact(error.localizedDescription)))
@@ -1524,6 +1557,7 @@ public final class AppStore {
             showToast(l10n.t(en: "Removed tag from My Tags", zhHans: "已从我的标签移除", zhHant: "已從我的標籤移除", ja: "マイタグから削除しました"))
             return .success(data)
         } catch let err as ComicServiceError {
+            await refreshSessionIfExpired(err)
             return .failure(err)
         } catch {
             return .failure(.unknown(LogRedactor.redact(error.localizedDescription)))
@@ -1549,6 +1583,7 @@ public final class AppStore {
             ComicHaptics.success()
             return nil
         } catch let err as ComicServiceError {
+            await refreshSessionIfExpired(err)
             let msg = l10n.serviceErrorMessage(err)
             showToast(msg)
             return msg

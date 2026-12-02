@@ -110,12 +110,14 @@ public actor EHLiveService: ComicServiceProtocol {
     private let credentialStore: any CredentialStoreProtocol
     private let session: URLSession
     public let pageCache: EHPageCache
-    private var baseHost: String = "e-hentai.org"
+    private var sessionRevision = UUID()
+    private var rejectedSession: EHSessionCredentials?
     private var lastBatchTimestamp: Date = .distantPast
     private let minBatchSpacingSeconds: TimeInterval = 0.50
 
     // In-memory metadata & link tables (populated directly from list & detail HTML)
     private var galleryCache: [String: GallerySummary] = [:]
+    private var completeTagTokenByGallery: [String: String] = [:]
     private var pageLinksByGallery: [String: [Int: URL]] = [:]
     private var previewThumbnailsByGallery: [String: [Int: GalleryPreviewThumbnail]] = [:]
     private var previewBatchSizeByGallery: [String: Int] = [:]
@@ -172,7 +174,8 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         await resetSessionScopedState()
         try await credentialStore.saveToken(encoded, forAccount: Self.keychainAccountKey)
-        self.baseHost = credentials.host
+        sessionRevision = UUID()
+        rejectedSession = nil
     }
 
     public func switchHost(_ newHost: String) async throws {
@@ -184,7 +187,6 @@ public actor EHLiveService: ComicServiceProtocol {
                 throw ComicServiceError.unauthorized
             }
             await resetSessionScopedState()
-            self.baseHost = "e-hentai.org"
             return
         }
         let updated = EHSessionCredentials(
@@ -209,12 +211,14 @@ public actor EHLiveService: ComicServiceProtocol {
     public func clearSession() async {
         await resetSessionScopedState()
         try? await credentialStore.deleteToken(forAccount: Self.keychainAccountKey)
-        self.baseHost = "e-hentai.org"
+        sessionRevision = UUID()
+        rejectedSession = nil
     }
 
     /// Clears all session-bound metadata, API keys, reload keys, and persisted HTML caches.
     public func resetSessionScopedState() async {
         galleryCache.removeAll()
+        completeTagTokenByGallery.removeAll()
         pageLinksByGallery.removeAll()
         previewThumbnailsByGallery.removeAll()
         previewBatchSizeByGallery.removeAll()
@@ -230,6 +234,9 @@ public actor EHLiveService: ComicServiceProtocol {
 
     public func currentSessionStatus() async -> SessionStatus {
         if let creds = await loadSession() {
+            if creds == rejectedSession {
+                return .expired(username: creds.username, endpointHost: creds.host)
+            }
             return .authorized(username: creds.username, endpointHost: creds.host, expiresAt: nil)
         }
         return .signedOut
@@ -291,18 +298,10 @@ public actor EHLiveService: ComicServiceProtocol {
         }
 
         let parsed = EHHTMLParser.parseFavoritesPage(html: html)
-        guard !parsed.catalog.refs.isEmpty else {
-            return EHCloudFavoritesPage(
-                items: [],
-                nextCursor: nil,
-                categories: parsed.categories,
-                countsBySlot: parsed.countsBySlot
-            )
-        }
-
         let summaries = try await hydrateCatalogSummaries(
             parsed: parsed.catalog,
-            limit: 50,
+            host: creds.host,
+            credentials: creds,
             rankStartOffset: 0,
             isPopular: false,
             isWatched: false,
@@ -371,11 +370,7 @@ public actor EHLiveService: ComicServiceProtocol {
         guard !parsed.refs.isEmpty else {
             if source == .watched, let creds, EHHTMLParser.hasNoWatchedTags(html: html) {
                 // The watched endpoint also shows this warning to guests. Check the session on My Tags.
-                do {
-                    _ = try await fetchMyTags(tagSetNo: 1, credentials: creds)
-                } catch ComicServiceError.unauthorized {
-                    throw ComicServiceError.sessionExpired
-                }
+                _ = try await fetchMyTags(tagSetNo: 1, credentials: creds)
                 return GalleryPageResult(items: [], nextCursor: nil, totalCount: 0, sourceMode: mode, hasNoWatchedTags: true)
             }
             let nextCursor = source == .watched ? parsed.nextCursor : nil
@@ -383,17 +378,15 @@ public actor EHLiveService: ComicServiceProtocol {
         }
 
         let rankOffset = (toplistPageIndex ?? 0) * 50
-        let needsTagHydration = blockRules.contains { $0.isEnabled && $0.kind == .tagExact }
-        let needsUploaderHydration = blockRules.contains { $0.isEnabled && $0.kind == .uploaderExact }
         let summaries = try await hydrateCatalogSummaries(
             parsed: parsed,
-            limit: max(50, parsed.refs.count),
+            host: activeHost,
+            credentials: creds,
             rankStartOffset: rankOffset,
             isPopular: source == .popular,
             isWatched: source == .watched,
             isToplist: source == .toplist,
-            requireTags: needsTagHydration,
-            requireUploader: needsUploaderHydration
+            blockRules: blockRules
         )
 
         let requiresClientFilter = (source == .popular || source == .toplist)
@@ -425,48 +418,55 @@ public actor EHLiveService: ComicServiceProtocol {
     }
 
     /// Hydrates list results directly from HTML-parsed metadata (zero `gdata` API requests in normal views).
-    /// Only falls back to batched `gdata` if a specific ref could not be parsed from HTML.
+    /// Requests missing summaries or metadata needed by active block rules in batches.
     private func hydrateCatalogSummaries(
         parsed: EHCatalogParseResult,
-        limit: Int,
+        host: String,
+        credentials: EHSessionCredentials?,
         rankStartOffset: Int,
         isPopular: Bool,
         isWatched: Bool,
         isToplist: Bool,
-        requireTags: Bool = false,
-        requireUploader: Bool = false
+        blockRules: [ContentBlockRule] = []
     ) async throws -> [GallerySummary] {
-        let refsToLoad = Array(parsed.refs.prefix(max(1, limit)))
         let htmlByID = Dictionary(uniqueKeysWithValues: parsed.galleries.map { ($0.id, $0) })
+        let activeKinds = Set(blockRules.lazy.filter {
+            $0.isEnabled && !$0.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.map(\.kind))
+        let requireTags = activeKinds.contains(.tagExact)
+        let requireUploader = activeKinds.contains(.uploaderExact)
 
-        var missingRefs: [EHGalleryRef] = []
-        for ref in refsToLoad {
-            if let fromHTML = htmlByID[ref.idString] {
-                let merged = mergeWithExistingDetailMetadata(fromHTML)
-                galleryCache[ref.idString] = merged
-                let missingTagsForRule = requireTags && merged.tags.isEmpty
-                let missingUploaderForRule = requireUploader && merged.uploader == "unknown"
-                if missingTagsForRule || missingUploaderForRule {
-                    missingRefs.append(ref)
+        // List layouts can show only a subset of tags, even when the row has some.
+        func hasRequiredMetadata(_ ref: EHGalleryRef) -> Bool {
+            guard let item = galleryCache[ref.idString], item.token == ref.token else { return false }
+            return (!requireTags || completeTagTokenByGallery[item.id] == item.token)
+                && (!requireUploader || (!item.uploader.isEmpty && item.uploader != "unknown"))
+        }
+
+        for item in parsed.galleries {
+            galleryCache[item.id] = mergeWithExistingDetailMetadata(item)
+        }
+        let missingRefs = parsed.refs.filter { !hasRequiredMetadata($0) }
+        let revision = sessionRevision
+        if !missingRefs.isEmpty {
+            for offset in stride(from: 0, to: missingRefs.count, by: 25) {
+                let chunk = Array(missingRefs[offset..<min(offset + 25, missingRefs.count)])
+                let batch = try await fetchGDataBatch(refs: chunk, host: host, credentials: credentials)
+                try Task.checkCancellation()
+                guard revision == sessionRevision else { throw ComicServiceError.cancelled }
+                for metadata in batch where metadata.error == nil {
+                    let item = EHHTMLParser.mapGDataItem(metadata, isPopular: isPopular, isWatched: isWatched)
+                    galleryCache[item.id] = mergeWithExistingDetailMetadata(item, tagsAreComplete: metadata.tags != nil)
+                    if metadata.tags != nil {
+                        completeTagTokenByGallery[item.id] = item.token
+                    }
                 }
-            } else if galleryCache[ref.idString] == nil {
-                missingRefs.append(ref)
             }
         }
 
-        if !missingRefs.isEmpty {
-            _ = try await fetchGDataChunked(
-                refs: missingRefs,
-                rankStartOffset: rankStartOffset,
-                isPopular: isPopular,
-                isWatched: isWatched,
-                isToplist: isToplist
-            )
-        }
-
         var ordered: [GallerySummary] = []
-        for (idx, ref) in refsToLoad.enumerated() {
-            guard let item = galleryCache[ref.idString] else { continue }
+        for (idx, ref) in parsed.refs.enumerated() {
+            guard hasRequiredMetadata(ref), let item = galleryCache[ref.idString] else { continue }
             if isToplist {
                 let rank = htmlByID[ref.idString]?.rankPosition ?? (rankStartOffset + idx + 1)
                 ordered.append(
@@ -502,8 +502,15 @@ public actor EHLiveService: ComicServiceProtocol {
         return ordered
     }
 
-    private func mergeWithExistingDetailMetadata(_ fresh: GallerySummary) -> GallerySummary {
-        guard let existing = galleryCache[fresh.id] else { return fresh }
+    private func mergeWithExistingDetailMetadata(_ fresh: GallerySummary, tagsAreComplete: Bool = false) -> GallerySummary {
+        guard let existing = galleryCache[fresh.id], existing.token == fresh.token else { return fresh }
+        let tags = if tagsAreComplete {
+            fresh.tags
+        } else if completeTagTokenByGallery[fresh.id] == fresh.token || existing.tags.count > fresh.tags.count {
+            existing.tags
+        } else {
+            fresh.tags
+        }
         return GallerySummary(
             id: fresh.id,
             token: fresh.token,
@@ -525,7 +532,7 @@ public actor EHLiveService: ComicServiceProtocol {
             rankPosition: fresh.rankPosition,
             isWatched: fresh.isWatched,
             initialFavoriteCategory: existing.initialFavoriteCategory ?? fresh.initialFavoriteCategory,
-            tags: existing.tags.count > fresh.tags.count ? existing.tags : fresh.tags,
+            tags: tags,
             comments: existing.comments.isEmpty ? fresh.comments : existing.comments
         )
     }
@@ -541,19 +548,7 @@ public actor EHLiveService: ComicServiceProtocol {
             throw ComicServiceError.notFound("Gallery metadata not cached for \(galleryID)")
         }
         let creds = await loadSession()
-        let requestedHost = preferredHostByGallery[galleryID]
-        let host: String
-        if let requestedHost {
-            if requestedHost == "exhentai.org" {
-                let cleanIgneous = creds?.igneous?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard creds != nil, !cleanIgneous.isEmpty, cleanIgneous.lowercased() != "mystery" else {
-                    throw ComicServiceError.unauthorized
-                }
-            }
-            host = requestedHost
-        } else {
-            host = creds?.host ?? "e-hentai.org"
-        }
+        let host = try galleryHost(for: galleryID, credentials: creds)
         guard let detailURL = URL(string: "https://\(host)/g/\(cached.id)/\(cached.token)/") else {
             throw ComicServiceError.notFound(galleryID)
         }
@@ -657,13 +652,25 @@ public actor EHLiveService: ComicServiceProtocol {
         )
     }
 
+    private func galleryHost(for galleryID: String, credentials: EHSessionCredentials?) throws -> String {
+        let host = preferredHostByGallery[galleryID] ?? credentials?.host ?? "e-hentai.org"
+        guard host == "e-hentai.org" || host == "exhentai.org" else {
+            throw ComicServiceError.notConfiguredForProduction(reason: "Unsupported host.")
+        }
+        if host == "exhentai.org" {
+            guard let credentials, credentials.host == host else { throw ComicServiceError.unauthorized }
+            try credentials.validate()
+        }
+        return host
+    }
+
     /// Loads additional preview thumbnail pages (`?p=N`) on demand with persistent pageCache.
     public func fetchPreviewThumbnails(galleryID: String, previewPage: Int) async throws -> [Int: GalleryPreviewThumbnail] {
         guard let cached = galleryCache[galleryID] else {
             throw ComicServiceError.notFound("Gallery \(galleryID) not cached")
         }
         let creds = await loadSession()
-        let host = creds?.host ?? "e-hentai.org"
+        let host = try galleryHost(for: galleryID, credentials: creds)
         guard let batchURL = URL(string: "https://\(host)/g/\(cached.id)/\(cached.token)/?p=\(max(0, previewPage))") else {
             throw ComicServiceError.notFound("preview page \(previewPage)")
         }
@@ -945,7 +952,7 @@ public actor EHLiveService: ComicServiceProtocol {
             throw ComicServiceError.notFound("Gallery \(galleryID) not cached")
         }
         let creds = await loadSession()
-        let host = creds?.host ?? "e-hentai.org"
+        let host = try galleryHost(for: galleryID, credentials: creds)
         guard let url = URL(string: "https://\(host)/g/\(cached.id)/\(cached.token)/?hc=1") else {
             throw ComicServiceError.notFound(galleryID)
         }
@@ -1011,9 +1018,7 @@ public actor EHLiveService: ComicServiceProtocol {
             ],
             credentials: creds
         )
-        if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
-            throw blocked
-        }
+        try validateCloudFavoritesUpdate(html: html, status: statusCode)
     }
 
     /// Read-only inspection of archive download sizes & GP/Credit costs (never spends GP/Credits).
@@ -1111,7 +1116,6 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         let (html, statusCode) = try await fetchText(url: url, credentials: creds)
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
-            if blocked == .unauthorized { throw ComicServiceError.sessionExpired }
             throw blocked
         }
         guard (200..<300).contains(statusCode) else {
@@ -1294,7 +1298,7 @@ public actor EHLiveService: ComicServiceProtocol {
     public func fetchTorrents(galleryID: String) async throws -> [GalleryTorrent] {
         guard let cached = galleryCache[galleryID] else { throw ComicServiceError.notFound(galleryID) }
         let creds = await loadSession()
-        let host = creds?.host ?? "e-hentai.org"
+        let host = try galleryHost(for: galleryID, credentials: creds)
         guard let url = URL(string: "https://\(host)/gallerytorrents.php?gid=\(cached.id)&t=\(cached.token)") else {
             throw ComicServiceError.notFound(galleryID)
         }
@@ -1384,7 +1388,7 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
             throw blocked
         }
-        return try await parseAndFilterCatalogHTML(html: html, blockRules: blockRules)
+        return try await parseAndFilterCatalogHTML(html: html, host: host, credentials: creds, blockRules: blockRules)
     }
 
     /// Loads a continuation URL returned from an image search or custom catalog query.
@@ -1397,25 +1401,30 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
             throw blocked
         }
-        return try await parseAndFilterCatalogHTML(html: html, blockRules: blockRules)
+        return try await parseAndFilterCatalogHTML(
+            html: html,
+            host: url.host() ?? "e-hentai.org",
+            credentials: creds,
+            blockRules: blockRules
+        )
     }
 
     private func parseAndFilterCatalogHTML(
         html: String,
+        host: String,
+        credentials: EHSessionCredentials?,
         blockRules: [ContentBlockRule]
     ) async throws -> (page: GalleryPageResult, nextPageURL: URL?) {
         let parsed = EHHTMLParser.parseCatalog(html: html)
-        let needsTagHydration = blockRules.contains { $0.isEnabled && $0.kind == .tagExact }
-        let needsUploaderHydration = blockRules.contains { $0.isEnabled && $0.kind == .uploaderExact }
         let summaries = try await hydrateCatalogSummaries(
             parsed: parsed,
-            limit: max(50, parsed.refs.count),
+            host: host,
+            credentials: credentials,
             rankStartOffset: 0,
             isPopular: false,
             isWatched: false,
             isToplist: false,
-            requireTags: needsTagHydration,
-            requireUploader: needsUploaderHydration
+            blockRules: blockRules
         )
         let filtered = summaries.filter { gallery in
             !blockRules.contains { $0.matches(gallery) }
@@ -1476,10 +1485,15 @@ public actor EHLiveService: ComicServiceProtocol {
         let (data, response) = try await performRequest(request, credentials: creds)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let html = String(data: data, encoding: .utf8) ?? ""
+        try validateCloudFavoritesUpdate(html: html, status: status)
+    }
+
+    private func validateCloudFavoritesUpdate(html: String, status: Int) throws {
+        if status == 204 { return }
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
             throw blocked
         }
-        if !(200..<400).contains(status) {
+        guard (200..<300).contains(status) else {
             throw ComicServiceError.serviceBlocked(reason: "Cloud favorites update returned HTTP \(status).")
         }
         if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
@@ -1562,7 +1576,12 @@ public actor EHLiveService: ComicServiceProtocol {
     /// Open any gallery directly by pasted URL or `(gid, token)` reference without prior catalog listing.
     public func openGalleryByRef(_ ref: EHGalleryRef) async throws -> GalleryDetail {
         let hadExisting = galleryCache[ref.idString] != nil
-        if let refHost = ref.host {
+        let previousHost = preferredHostByGallery[ref.idString]
+        if let refHost = ref.host, refHost != previousHost {
+            pageLinksByGallery.removeValue(forKey: ref.idString)
+            previewThumbnailsByGallery.removeValue(forKey: ref.idString)
+            previewBatchSizeByGallery.removeValue(forKey: ref.idString)
+            archiverURLByGallery.removeValue(forKey: ref.idString)
             preferredHostByGallery[ref.idString] = refHost
         }
         if !hadExisting {
@@ -1598,7 +1617,9 @@ public actor EHLiveService: ComicServiceProtocol {
             if !hadExisting {
                 galleryCache.removeValue(forKey: ref.idString)
             }
-            preferredHostByGallery.removeValue(forKey: ref.idString)
+            if preferredHostByGallery[ref.idString] == ref.host {
+                preferredHostByGallery[ref.idString] = previousHost
+            }
             throw error
         }
     }
@@ -1630,77 +1651,12 @@ public actor EHLiveService: ComicServiceProtocol {
         return data
     }
 
-    private func fetchGDataChunked(
-        refs: [EHGalleryRef],
-        rankStartOffset: Int = 0,
-        isPopular: Bool,
-        isWatched: Bool,
-        isToplist: Bool
-    ) async throws -> [GallerySummary] {
-        // Reuse already-cached gdata metadata to reduce API calls by 80%+ and prevent rate limits
-        let uncachedRefs = refs.filter { galleryCache[$0.idString] == nil }
-        var offset = 0
-        while offset < uncachedRefs.count {
-            let end = min(offset + 25, uncachedRefs.count)
-            let chunk = Array(uncachedRefs[offset..<end])
-            let batch = try await fetchGDataBatch(
-                refs: chunk,
-                rankStartOffset: 0,
-                isPopular: isPopular,
-                isWatched: isWatched,
-                isToplist: false
-            )
-            for item in batch {
-                galleryCache[item.id] = item
-            }
-            offset = end
-        }
-
-        var ordered: [GallerySummary] = []
-        for (idx, ref) in refs.enumerated() {
-            guard let cached = galleryCache[ref.idString] else { continue }
-            if isToplist {
-                ordered.append(
-                    GallerySummary(
-                        id: cached.id,
-                        token: cached.token,
-                        title: cached.title,
-                        subtitle: cached.subtitle,
-                        category: cached.category,
-                        uploader: cached.uploader,
-                        publishedAt: cached.publishedAt,
-                        pageCount: cached.pageCount,
-                        fileSizeBytes: cached.fileSizeBytes,
-                        language: cached.language,
-                        rating: cached.rating,
-                        ratingCount: cached.ratingCount,
-                        coverAspectRatio: cached.coverAspectRatio,
-                        coverPalette: cached.coverPalette,
-                        coverStyle: cached.coverStyle,
-                        coverURL: cached.coverURL,
-                        isPopular: cached.isPopular,
-                        rankPosition: rankStartOffset + idx + 1,
-                        isWatched: cached.isWatched,
-                        initialFavoriteCategory: cached.initialFavoriteCategory,
-                        tags: cached.tags,
-                        comments: cached.comments
-                    )
-                )
-            } else {
-                ordered.append(cached)
-            }
-        }
-        return ordered
-    }
-
     private func fetchGDataBatch(
         refs: [EHGalleryRef],
-        rankStartOffset: Int = 0,
-        isPopular: Bool,
-        isWatched: Bool,
-        isToplist: Bool
-    ) async throws -> [GallerySummary] {
-        guard let apiURL = URL(string: "https://api.e-hentai.org/api.php") else {
+        host: String,
+        credentials: EHSessionCredentials?
+    ) async throws -> [EHGDataItem] {
+        guard let apiURL = Self.apiEndpointURL(for: host) else {
             throw ComicServiceError.unknown("Invalid gdata API URL")
         }
 
@@ -1718,32 +1674,23 @@ public actor EHLiveService: ComicServiceProtocol {
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
+        let apiCredentials = host == "exhentai.org" ? credentials : nil
+        if let apiCredentials, Self.isPermittedCookieHost(url: apiURL, credentials: apiCredentials) {
+            request.setValue(apiCredentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+        }
 
         await enforceBatchSpacing()
         try Task.checkCancellation()
 
-        let (data, response) = try await performRequest(request, credentials: nil)
+        let (data, response) = try await performRequest(request, credentials: apiCredentials)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw ComicServiceError.serviceBlocked(reason: "Official gdata API returned HTTP \(code).")
         }
 
         let decoded = try JSONDecoder().decode(EHGDataEnvelope.self, from: data)
-        let byID = Dictionary(uniqueKeysWithValues: decoded.gmetadata.map { ($0.gid, $0) })
-
-        var ordered: [GallerySummary] = []
-        for (idx, ref) in refs.enumerated() {
-            guard let meta = byID[ref.gid], meta.error == nil else { continue }
-            ordered.append(
-                EHHTMLParser.mapGDataItem(
-                    meta,
-                    rankPosition: isToplist ? (rankStartOffset + idx + 1) : nil,
-                    isPopular: isPopular,
-                    isWatched: isWatched
-                )
-            )
-        }
-        return ordered
+        let requestedTokens = Dictionary(uniqueKeysWithValues: refs.map { ($0.gid, $0.token) })
+        return decoded.gmetadata.filter { requestedTokens[$0.gid] == $0.token }
     }
 
     // MARK: - Low-Level Safe Transport
@@ -1889,8 +1836,20 @@ public actor EHLiveService: ComicServiceProtocol {
             throw ComicServiceError.serviceBlocked(reason: "Insecure non-HTTPS request blocked.")
         }
         let redirectDelegate = StrictHTTPSRedirectDelegate(credentials: credentials)
+        let revision = sessionRevision
         do {
-            return try await session.data(for: request, delegate: redirectDelegate)
+            let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+            if let credentials, let requestURL = request.url, let http = response as? HTTPURLResponse,
+               let responseURL = http.url,
+               Self.isPermittedCookieHost(url: requestURL, credentials: credentials),
+               Self.isPermittedCookieHost(url: responseURL, credentials: credentials),
+               Self.isLoginResponse(http, data: data) {
+                if revision == sessionRevision {
+                    rejectedSession = credentials
+                }
+                throw ComicServiceError.sessionExpired
+            }
+            return (data, response)
         } catch let error as URLError {
             switch error.code {
             case .cancelled:
@@ -1905,6 +1864,14 @@ public actor EHLiveService: ComicServiceProtocol {
         } catch is CancellationError {
             throw ComicServiceError.cancelled
         }
+    }
+
+    private static func isLoginResponse(_ response: HTTPURLResponse, data: Data) -> Bool {
+        if response.statusCode == 401 { return true }
+        guard (200..<300).contains(response.statusCode) else { return false }
+        if response.url?.path == "/bounce_login.php" { return true }
+        guard response.mimeType == "text/html" else { return false }
+        return data.range(of: Data("<p>This page requires you to log on.</p>".utf8)) != nil
     }
 
     private func enforceBatchSpacing() async {
