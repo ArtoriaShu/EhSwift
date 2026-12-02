@@ -23,13 +23,52 @@ public struct EHSessionCredentials: Codable, Sendable, Equatable {
         self.host = host
     }
 
+    /// Validates that a cookie value contains only safe RFC 6265 cookie-octet characters (no `;`, CR/LF, whitespace, or quotes).
+    public static func isValidCookieValue(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 256 else { return false }
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            // Disallow controls, whitespace, quotes, comma, semicolon, backslash, non-ASCII
+            if v <= 0x20 || v >= 0x7F || v == 0x22 || v == 0x2C || v == 0x3B || v == 0x5C {
+                return false
+            }
+        }
+        return true
+    }
+
+    public func validate() throws {
+        guard host == "e-hentai.org" || host == "exhentai.org" else {
+            throw ComicServiceError.notConfiguredForProduction(reason: "Unsupported host. Only https://e-hentai.org or https://exhentai.org is permitted.")
+        }
+        guard Self.isValidCookieValue(memberID), memberID.allSatisfy(\.isNumber) else {
+            throw ComicServiceError.invalidFilter("Invalid ipb_member_id cookie value.")
+        }
+        guard Self.isValidCookieValue(passHash) else {
+            throw ComicServiceError.invalidFilter("Invalid ipb_pass_hash cookie value.")
+        }
+        if let igneous, !igneous.isEmpty {
+            guard Self.isValidCookieValue(igneous) else {
+                throw ComicServiceError.invalidFilter("Invalid igneous cookie value.")
+            }
+        }
+        if host == "exhentai.org" {
+            let cleanIgneous = igneous?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !cleanIgneous.isEmpty, cleanIgneous.lowercased() != "mystery" else {
+                throw ComicServiceError.unauthorized
+            }
+        }
+    }
+
     /// Strict cookie header containing ONLY user-authorized identity cookies (NEVER `nw=1`).
     public var cookieHeaderValue: String {
-        var parts = [
-            "ipb_member_id=\(memberID)",
-            "ipb_pass_hash=\(passHash)"
-        ]
-        if let igneous, !igneous.isEmpty {
+        var parts: [String] = []
+        if Self.isValidCookieValue(memberID) {
+            parts.append("ipb_member_id=\(memberID)")
+        }
+        if Self.isValidCookieValue(passHash) {
+            parts.append("ipb_pass_hash=\(passHash)")
+        }
+        if let igneous, !igneous.isEmpty, Self.isValidCookieValue(igneous) {
             parts.append("igneous=\(igneous)")
         }
         return parts.joined(separator: "; ")
@@ -85,6 +124,8 @@ public actor EHLiveService: ComicServiceProtocol {
     private var apiUIDByGallery: [String: Int64] = [:]
     private var apiKeyByGallery: [String: String] = [:]
     private var reloadKeyByPageKey: [String: String] = [:]
+    private var preparedArchiveURLByKey: [String: URL] = [:]
+    private var preferredHostByGallery: [String: String] = [:]
 
     public var favoriteCategories: [FavoriteCategory] {
         (0..<10).map { FavoriteCategory(index: $0, name: "Favorites \($0)", colorToken: Self.slotColor($0)) }
@@ -124,19 +165,12 @@ public actor EHLiveService: ComicServiceProtocol {
     // MARK: - Session Lifecycle (Keychain-Backed)
 
     public func saveSession(_ credentials: EHSessionCredentials) async throws {
-        guard credentials.host == "e-hentai.org" || credentials.host == "exhentai.org" else {
-            throw ComicServiceError.notConfiguredForProduction(reason: "Unsupported host. Only https://e-hentai.org or https://exhentai.org is permitted.")
-        }
-        if credentials.host == "exhentai.org" {
-            let cleanIgneous = credentials.igneous?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !cleanIgneous.isEmpty, cleanIgneous.lowercased() != "mystery" else {
-                throw ComicServiceError.unauthorized
-            }
-        }
+        try credentials.validate()
         let data = try JSONEncoder().encode(credentials)
         guard let encoded = String(data: data, encoding: .utf8) else {
             throw ComicServiceError.unknown("Failed to encode session credentials.")
         }
+        await resetSessionScopedState()
         try await credentialStore.saveToken(encoded, forAccount: Self.keychainAccountKey)
         self.baseHost = credentials.host
     }
@@ -149,6 +183,7 @@ public actor EHLiveService: ComicServiceProtocol {
             if newHost == "exhentai.org" {
                 throw ComicServiceError.unauthorized
             }
+            await resetSessionScopedState()
             self.baseHost = "e-hentai.org"
             return
         }
@@ -172,8 +207,25 @@ public actor EHLiveService: ComicServiceProtocol {
     }
 
     public func clearSession() async {
+        await resetSessionScopedState()
         try? await credentialStore.deleteToken(forAccount: Self.keychainAccountKey)
         self.baseHost = "e-hentai.org"
+    }
+
+    /// Clears all session-bound metadata, API keys, reload keys, and persisted HTML caches.
+    public func resetSessionScopedState() async {
+        galleryCache.removeAll()
+        pageLinksByGallery.removeAll()
+        previewThumbnailsByGallery.removeAll()
+        previewBatchSizeByGallery.removeAll()
+        archiverURLByGallery.removeAll()
+        versionLinksByGallery.removeAll()
+        apiUIDByGallery.removeAll()
+        apiKeyByGallery.removeAll()
+        reloadKeyByPageKey.removeAll()
+        preparedArchiveURLByKey.removeAll()
+        preferredHostByGallery.removeAll()
+        await pageCache.clearAll()
     }
 
     public func currentSessionStatus() async -> SessionStatus {
@@ -224,6 +276,9 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         if !queryItems.isEmpty {
             components.queryItems = queryItems
+            if let encoded = components.percentEncodedQuery, encoded.contains("+") {
+                components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
 
         guard let url = components.url else {
@@ -318,26 +373,43 @@ public actor EHLiveService: ComicServiceProtocol {
         }
 
         let rankOffset = (toplistPageIndex ?? 0) * 50
+        let needsTagHydration = blockRules.contains { $0.isEnabled && $0.kind == .tagExact }
+        let needsUploaderHydration = blockRules.contains { $0.isEnabled && $0.kind == .uploaderExact }
         let summaries = try await hydrateCatalogSummaries(
             parsed: parsed,
-            limit: 50,
+            limit: max(50, parsed.refs.count),
             rankStartOffset: rankOffset,
             isPopular: source == .popular,
             isWatched: source == .watched,
-            isToplist: source == .toplist
+            isToplist: source == .toplist,
+            requireTags: needsTagHydration,
+            requireUploader: needsUploaderHydration
         )
 
-        let filtered = summaries.filter { gallery in
+        let requiresClientFilter = (source == .popular || source == .toplist)
+        var filtered = summaries.filter { gallery in
+            if !filter.includedCategories.contains(gallery.category) {
+                return false
+            }
+            if requiresClientFilter && !filter.matches(gallery) {
+                return false
+            }
             for rule in blockRules where rule.matches(gallery) {
                 return false
             }
             return true
         }
 
+        filtered = filter.applySort(to: filtered, preserveDefaultOrder: true)
+
+        let totalCount = requiresClientFilter
+            ? filtered.count
+            : (parsed.totalCountEstimate ?? filtered.count)
+
         return GalleryPageResult(
             items: filtered,
             nextCursor: parsed.nextCursor,
-            totalCount: parsed.totalCountEstimate ?? filtered.count,
+            totalCount: totalCount,
             sourceMode: mode
         )
     }
@@ -350,15 +422,23 @@ public actor EHLiveService: ComicServiceProtocol {
         rankStartOffset: Int,
         isPopular: Bool,
         isWatched: Bool,
-        isToplist: Bool
+        isToplist: Bool,
+        requireTags: Bool = false,
+        requireUploader: Bool = false
     ) async throws -> [GallerySummary] {
-        let refsToLoad = Array(parsed.refs.prefix(limit))
+        let refsToLoad = Array(parsed.refs.prefix(max(1, limit)))
         let htmlByID = Dictionary(uniqueKeysWithValues: parsed.galleries.map { ($0.id, $0) })
 
         var missingRefs: [EHGalleryRef] = []
         for ref in refsToLoad {
             if let fromHTML = htmlByID[ref.idString] {
-                galleryCache[ref.idString] = mergeWithExistingDetailMetadata(fromHTML)
+                let merged = mergeWithExistingDetailMetadata(fromHTML)
+                galleryCache[ref.idString] = merged
+                let missingTagsForRule = requireTags && merged.tags.isEmpty
+                let missingUploaderForRule = requireUploader && merged.uploader == "unknown"
+                if missingTagsForRule || missingUploaderForRule {
+                    missingRefs.append(ref)
+                }
             } else if galleryCache[ref.idString] == nil {
                 missingRefs.append(ref)
             }
@@ -451,7 +531,19 @@ public actor EHLiveService: ComicServiceProtocol {
             throw ComicServiceError.notFound("Gallery metadata not cached for \(galleryID)")
         }
         let creds = await loadSession()
-        let host = creds?.host ?? "e-hentai.org"
+        let requestedHost = preferredHostByGallery[galleryID]
+        let host: String
+        if let requestedHost {
+            if requestedHost == "exhentai.org" {
+                let cleanIgneous = creds?.igneous?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard creds != nil, !cleanIgneous.isEmpty, cleanIgneous.lowercased() != "mystery" else {
+                    throw ComicServiceError.unauthorized
+                }
+            }
+            host = requestedHost
+        } else {
+            host = creds?.host ?? "e-hentai.org"
+        }
         guard let detailURL = URL(string: "https://\(host)/g/\(cached.id)/\(cached.token)/") else {
             throw ComicServiceError.notFound(galleryID)
         }
@@ -464,9 +556,15 @@ public actor EHLiveService: ComicServiceProtocol {
             if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: fetchedHTML, statusCode: statusCode) {
                 throw blocked
             }
+            if !(200..<300).contains(statusCode) {
+                throw ComicServiceError.notFound("Gallery returned HTTP \(statusCode).")
+            }
             let check = EHHTMLParser.parseDetailPage(html: fetchedHTML, galleryID: cached.id)
             if check.hasContentWarning {
                 throw ComicServiceError.contentWarningRequired(galleryID: cached.id)
+            }
+            guard check.hasValidDetailStructure else {
+                throw ComicServiceError.notFound("Gallery detail markup missing or unavailable.")
             }
             await pageCache.store(html: fetchedHTML, for: detailURL.absoluteString)
             html = fetchedHTML
@@ -475,6 +573,10 @@ public actor EHLiveService: ComicServiceProtocol {
         let parsed = EHHTMLParser.parseDetailPage(html: html, galleryID: cached.id)
         if parsed.hasContentWarning {
             throw ComicServiceError.contentWarningRequired(galleryID: cached.id)
+        }
+        guard parsed.hasValidDetailStructure else {
+            await pageCache.remove(urlString: detailURL.absoluteString)
+            throw ComicServiceError.notFound("Gallery detail markup missing or unavailable.")
         }
 
         var existingLinks = pageLinksByGallery[cached.id] ?? [:]
@@ -504,9 +606,10 @@ public actor EHLiveService: ComicServiceProtocol {
         }
 
         let mergedTags = parsed.tags.isEmpty ? cached.tags : parsed.tags
-        let derivedLanguage = mergedTags
+        let tagLanguage = mergedTags
             .first(where: { $0.namespace == "language" && $0.name != "translated" && $0.name != "rewrite" })?
-            .name.capitalized ?? cached.language
+            .name.capitalized
+        let derivedLanguage = parsed.language ?? tagLanguage ?? cached.language
 
         let enrichedSummary = GallerySummary(
             id: cached.id,
@@ -515,7 +618,7 @@ public actor EHLiveService: ComicServiceProtocol {
             subtitle: parsed.japaneseTitle ?? cached.subtitle,
             category: parsed.category ?? cached.category,
             uploader: parsed.uploader ?? cached.uploader,
-            publishedAt: cached.publishedAt,
+            publishedAt: parsed.publishedAt ?? cached.publishedAt,
             pageCount: parsed.pageCount ?? cached.pageCount,
             fileSizeBytes: parsed.fileSizeBytes ?? cached.fileSizeBytes,
             language: derivedLanguage,
@@ -538,6 +641,7 @@ public actor EHLiveService: ComicServiceProtocol {
             summary: enrichedSummary,
             previewPageIndices: Array(0..<enrichedSummary.pageCount),
             previewThumbnails: existingThumbs,
+            pagesPerPreviewBatch: parsed.pagesPerPreviewBatch,
             versionLinks: versionLinksByGallery[cached.id] ?? [],
             sourceMode: mode
         )
@@ -606,11 +710,16 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         let creds = await loadSession()
 
-        // Ensure we have the /s/ page link (checks persistent pageCache for ?p=N preview batch pages)
+        // Resolve server's actual preview batch size from page 0 on cold launch before indexing into ?p=N
         if pageLinksByGallery[galleryID]?[pageIndex] == nil {
-            let batchSize = max(previewBatchSizeByGallery[galleryID] ?? 20, 1)
-            let previewPage = pageIndex / batchSize
-            _ = try await fetchPreviewThumbnails(galleryID: galleryID, previewPage: previewPage)
+            if previewBatchSizeByGallery[galleryID] == nil {
+                _ = try await fetchDetail(galleryID: galleryID, bypassCache: false)
+            }
+            if pageLinksByGallery[galleryID]?[pageIndex] == nil {
+                let batchSize = max(previewBatchSizeByGallery[galleryID] ?? 20, 1)
+                let previewPage = pageIndex / batchSize
+                _ = try await fetchPreviewThumbnails(galleryID: galleryID, previewPage: previewPage)
+            }
         }
 
         guard let baseShowURL = pageLinksByGallery[galleryID]?[pageIndex] else {
@@ -619,13 +728,18 @@ public actor EHLiveService: ComicServiceProtocol {
 
         let pageKey = "\(galleryID)-\(pageIndex)"
         let showPageURL: URL
-        if reloadWithAlternateNode, let nlKey = reloadKeyByPageKey[pageKey], !nlKey.isEmpty,
-           var comps = URLComponents(url: baseShowURL, resolvingAgainstBaseURL: false) {
-            var q = comps.queryItems ?? []
-            q.removeAll { $0.name == "nl" }
-            q.append(URLQueryItem(name: "nl", value: nlKey))
-            comps.queryItems = q
-            showPageURL = comps.url ?? baseShowURL
+        if reloadWithAlternateNode {
+            if let nlKey = reloadKeyByPageKey[pageKey], !nlKey.isEmpty,
+               var comps = URLComponents(url: baseShowURL, resolvingAgainstBaseURL: false) {
+                var q = comps.queryItems ?? []
+                q.removeAll { $0.name == "nl" }
+                q.append(URLQueryItem(name: "nl", value: nlKey))
+                comps.queryItems = q
+                showPageURL = comps.url ?? baseShowURL
+            } else {
+                // Force fresh show-page fetch to discover an alternate nl reload token if not yet cached
+                showPageURL = baseShowURL
+            }
         } else {
             showPageURL = baseShowURL
         }
@@ -645,12 +759,12 @@ public actor EHLiveService: ComicServiceProtocol {
                 throw blocked
             }
             // Validate before caching so 509/broken HTML is never persisted
-            _ = try EHHTMLParser.parseSinglePageInfo(html: fetchedHTML)
+            _ = try EHHTMLParser.parseSinglePageInfo(html: fetchedHTML, pageURL: baseShowURL)
             await pageCache.store(html: fetchedHTML, for: baseShowURL.absoluteString)
             pageHTML = fetchedHTML
         }
 
-        let parsedPage = try EHHTMLParser.parseSinglePageInfo(html: pageHTML)
+        let parsedPage = try EHHTMLParser.parseSinglePageInfo(html: pageHTML, pageURL: baseShowURL)
         if let nlKey = parsedPage.reloadKey {
             reloadKeyByPageKey[pageKey] = nlKey
         }
@@ -666,7 +780,7 @@ public actor EHLiveService: ComicServiceProtocol {
             if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: freshHTML, statusCode: freshStatus) {
                 throw blocked
             }
-            let freshParsed = try EHHTMLParser.parseSinglePageInfo(html: freshHTML)
+            let freshParsed = try EHHTMLParser.parseSinglePageInfo(html: freshHTML, pageURL: baseShowURL)
             if let nlKey = freshParsed.reloadKey {
                 reloadKeyByPageKey[pageKey] = nlKey
             }
@@ -675,7 +789,7 @@ public actor EHLiveService: ComicServiceProtocol {
             imageData = try await fetchBinary(url: retryURL, credentials: creds)
         }
 
-        guard !imageData.isEmpty else {
+        guard Self.isValidRasterImageData(imageData) else {
             throw ComicServiceError.corruptImage(pageIndex: pageIndex)
         }
 
@@ -730,34 +844,33 @@ public actor EHLiveService: ComicServiceProtocol {
 
         if source == .latest || source == .watched {
             let fCats = GalleryCategory.excludedMask(for: filter.includedCategories)
-            if fCats != 0 {
-                queryItems.append(URLQueryItem(name: "f_cats", value: String(fCats)))
-            }
+            queryItems.append(URLQueryItem(name: "f_cats", value: String(fCats)))
 
             var searchTerms = filter.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let lang = filter.language, !lang.isEmpty {
-                let langToken = "language:\(lang.lowercased())"
-                searchTerms = searchTerms.isEmpty ? langToken : "\(searchTerms) \(langToken)"
+            if let lang = filter.language?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !lang.isEmpty,
+               lang.caseInsensitiveCompare("Any") != .orderedSame {
+                let normalizedLang = lang.lowercased()
+                let exactLangToken = "language:\(normalizedLang)$"
+                let alreadyHasSameLanguage = searchTerms.lowercased().contains("language:\(normalizedLang)")
+                if !alreadyHasSameLanguage {
+                    searchTerms = searchTerms.isEmpty ? exactLangToken : "\(searchTerms) \(exactLangToken)"
+                }
             }
             if !searchTerms.isEmpty {
                 queryItems.append(URLQueryItem(name: "f_search", value: searchTerms))
             }
 
-            if filter.minRating > 1 {
-                queryItems.append(URLQueryItem(name: "advsearch", value: "1"))
-                queryItems.append(URLQueryItem(name: "f_sr", value: "on"))
-                queryItems.append(URLQueryItem(name: "f_srdd", value: String(filter.minRating)))
-            }
+            let hasCustomScopeFlags = !filter.searchName || !filter.searchTags || filter.searchDescription
+            let needsAdvancedSearch = filter.minRating > 1
+                || filter.minPages != nil
+                || filter.maxPages != nil
+                || filter.includeExpunged
+                || filter.onlyWithTorrents
+                || hasCustomScopeFlags
 
-            if filter.minPages != nil || filter.maxPages != nil {
+            if needsAdvancedSearch {
                 queryItems.append(URLQueryItem(name: "advsearch", value: "1"))
-                queryItems.append(URLQueryItem(name: "f_sp", value: "on"))
-                if let minP = filter.minPages {
-                    queryItems.append(URLQueryItem(name: "f_spf", value: String(minP)))
-                }
-                if let maxP = filter.maxPages {
-                    queryItems.append(URLQueryItem(name: "f_spt", value: String(maxP)))
-                }
             }
 
             if filter.includeExpunged {
@@ -766,20 +879,30 @@ public actor EHLiveService: ComicServiceProtocol {
             if filter.onlyWithTorrents {
                 queryItems.append(URLQueryItem(name: "f_sto", value: "on"))
             }
-            if !filter.searchName || !filter.searchTags || filter.searchDescription || filter.searchTorrents {
-                queryItems.append(URLQueryItem(name: "advsearch", value: "1"))
+
+            if filter.minRating > 1 {
+                queryItems.append(URLQueryItem(name: "f_sr", value: "on"))
+                queryItems.append(URLQueryItem(name: "f_srdd", value: String(filter.minRating)))
+            }
+
+            if filter.minPages != nil || filter.maxPages != nil {
+                queryItems.append(URLQueryItem(name: "f_sp", value: "on"))
+                queryItems.append(URLQueryItem(name: "f_spf", value: filter.minPages.map(String.init) ?? ""))
+                queryItems.append(URLQueryItem(name: "f_spt", value: filter.maxPages.map(String.init) ?? ""))
+            }
+
+            if hasCustomScopeFlags {
                 if filter.searchName { queryItems.append(URLQueryItem(name: "f_sname", value: "on")) }
                 if filter.searchTags { queryItems.append(URLQueryItem(name: "f_stags", value: "on")) }
                 if filter.searchDescription { queryItems.append(URLQueryItem(name: "f_sdesc", value: "on")) }
-                if filter.searchTorrents { queryItems.append(URLQueryItem(name: "f_storr", value: "on")) }
             }
 
             if let seekDate = filter.seekBeforeDate {
-                let formatter = DateFormatter()
-                formatter.calendar = Calendar(identifier: .gregorian)
-                formatter.timeZone = TimeZone(secondsFromGMT: 0)
-                formatter.dateFormat = "yyyy-MM-dd"
-                queryItems.append(URLQueryItem(name: "seek", value: formatter.string(from: seekDate)))
+                // Format as the user's selected calendar day in their local calendar to avoid UTC timezone day-shift
+                let comps = Calendar.current.dateComponents([.year, .month, .day], from: seekDate)
+                if let y = comps.year, let m = comps.month, let d = comps.day {
+                    queryItems.append(URLQueryItem(name: "seek", value: String(format: "%04d-%02d-%02d", y, m, d)))
+                }
             }
 
             if let cursor, !cursor.isEmpty, !cursor.hasPrefix("p:") {
@@ -789,6 +912,9 @@ public actor EHLiveService: ComicServiceProtocol {
 
         if !queryItems.isEmpty {
             components.queryItems = queryItems
+            if let encoded = components.percentEncodedQuery, encoded.contains("+") {
+                components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
 
         guard let url = components.url else {
@@ -846,6 +972,10 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
+        }
+        await pageCache.remove(urlString: url.absoluteString)
         let parsed = EHHTMLParser.parseDetailPage(html: html, galleryID: cached.id)
         return parsed.comments
     }
@@ -895,9 +1025,15 @@ public actor EHLiveService: ComicServiceProtocol {
     }
 
     /// Explicitly user-confirmed archive download URL request (only called AFTER user confirms GP/Credit cost).
+    /// Caches a prepared continuation URL per `(galleryID, resolution)` so retrying a failed transfer resumes
+    /// without blindly re-submitting another purchase.
     public func requestArchiveDownloadURL(galleryID: String, resolution: ArchiveResolution) async throws -> URL {
         guard let creds = await loadSession() else {
             throw ComicServiceError.unauthorized
+        }
+        let cacheKey = "\(galleryID)#\(resolution.rawValue)"
+        if let prepared = preparedArchiveURLByKey[cacheKey] {
+            return prepared
         }
         guard let archiverURL = archiverURLByGallery[galleryID] else {
             throw ComicServiceError.notFound("Archiver URL missing; reload archive options first.")
@@ -914,10 +1050,45 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
-        guard let downloadURL = EHHTMLParser.parseArchiveDownloadRedirectURL(html: html) else {
-            throw ComicServiceError.serviceBlocked(reason: "Archive link was not returned (insufficient GP/Credits or server restriction).")
+        switch EHHTMLParser.parseArchivePostResponse(html: html, baseURL: archiverURL) {
+        case .ready(let downloadURL):
+            preparedArchiveURLByKey[cacheKey] = downloadURL
+            return downloadURL
+        case .preparing:
+            throw ComicServiceError.serviceBlocked(reason: "Server is preparing the archive. Please retry shortly.")
+        case .rejected(let reason):
+            throw ComicServiceError.serviceBlocked(reason: reason)
         }
-        return downloadURL
+    }
+
+    public func clearPreparedArchiveURL(galleryID: String, resolution: ArchiveResolution) {
+        preparedArchiveURLByKey.removeValue(forKey: "\(galleryID)#\(resolution.rawValue)")
+    }
+
+    /// Streams an archive download directly to a temporary file on disk to avoid buffering large ZIPs in RAM.
+    public func downloadArchiveToTempFile(from archiveURL: URL) async throws -> URL {
+        let creds = await loadSession()
+        guard archiveURL.scheme?.lowercased() == "https" else {
+            throw ComicServiceError.serviceBlocked(reason: "Only HTTPS archive downloads are permitted.")
+        }
+        var request = URLRequest(url: archiveURL)
+        request.httpMethod = "GET"
+        request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
+        if let creds, Self.isPermittedCookieHost(url: archiveURL, credentials: creds) {
+            request.setValue(creds.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+        }
+        let delegate = StrictHTTPSRedirectDelegate(credentials: creds)
+        let (tempLocation, response) = try await session.download(for: request, delegate: delegate)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: tempLocation)
+            if http.statusCode == 429 { throw ComicServiceError.rateLimited(retryAfterSeconds: 10) }
+            if http.statusCode == 509 { throw ComicServiceError.quotaExceeded }
+            throw ComicServiceError.serviceBlocked(reason: "Archive host returned HTTP \(http.statusCode).")
+        }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("eh-archive-\(UUID().uuidString).zip")
+        try FileManager.default.moveItem(at: tempLocation, to: dest)
+        return dest
     }
 
     /// Read-only image viewing quota check (https://e-hentai.org/home.php). Never resets or spends GP.
@@ -948,11 +1119,14 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         let (html, statusCode) = try await postForm(
             url: url,
-            fields: ["act": "limits"],
+            fields: ["reset_imagelimit": "Reset Limit"],
             credentials: creds
         )
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
+        }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
         }
         guard let limits = EHHTMLParser.parseImageLimits(html: html) else {
             throw ComicServiceError.unknown("Could not parse updated image limits after reset.")
@@ -961,6 +1135,13 @@ public actor EHLiveService: ComicServiceProtocol {
     }
 
     // MARK: - Rating, Comment Vote/Edit, Tag Vote, Torrents, Stats, Image Search, My Tags & Direct Open
+
+    public static func apiEndpointURL(for host: String) -> URL? {
+        if host.lowercased() == "exhentai.org" {
+            return URL(string: "https://exhentai.org/api.php")
+        }
+        return URL(string: "https://api.e-hentai.org/api.php")
+    }
 
     /// Official E-Hentai rating API (`rategallery`, 0.5–5.0 stars in 0.5 increments).
     public func rateGallery(galleryID: String, rating: Double) async throws -> (average: Double, count: Int) {
@@ -972,7 +1153,7 @@ public actor EHLiveService: ComicServiceProtocol {
               let gid = Int64(cached.id),
               let apiUID = apiUIDByGallery[galleryID],
               let apiKey = apiKeyByGallery[galleryID],
-              let apiURL = URL(string: "https://\(creds.host)/api.php") else {
+              let apiURL = Self.apiEndpointURL(for: creds.host) else {
             throw ComicServiceError.unauthorized
         }
 
@@ -1009,7 +1190,7 @@ public actor EHLiveService: ComicServiceProtocol {
               let cid = Int64(commentID),
               let apiUID = apiUIDByGallery[galleryID],
               let apiKey = apiKeyByGallery[galleryID],
-              let apiURL = URL(string: "https://\(creds.host)/api.php") else {
+              let apiURL = Self.apiEndpointURL(for: creds.host) else {
             throw ComicServiceError.unauthorized
         }
 
@@ -1058,11 +1239,14 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
+        }
         await pageCache.remove(urlString: url.absoluteString)
         return EHHTMLParser.parseDetailPage(html: html, galleryID: cached.id).comments
     }
 
-    /// Official E-Hentai tag vote API (`votetag`, vote = +1 upvote / -1 downvote).
+    /// Official E-Hentai tag vote API (`taggallery`, vote = +1 upvote / -1 downvote).
     public func voteTag(galleryID: String, tag: ComicTag, vote: Int) async throws {
         guard let creds = await loadSession() else { throw ComicServiceError.unauthorized }
         if apiUIDByGallery[galleryID] == nil || apiKeyByGallery[galleryID] == nil {
@@ -1072,12 +1256,12 @@ public actor EHLiveService: ComicServiceProtocol {
               let gid = Int64(cached.id),
               let apiUID = apiUIDByGallery[galleryID],
               let apiKey = apiKeyByGallery[galleryID],
-              let apiURL = URL(string: "https://\(creds.host)/api.php") else {
+              let apiURL = Self.apiEndpointURL(for: creds.host) else {
             throw ComicServiceError.unauthorized
         }
 
         let payload: [String: Any] = [
-            "method": "votetag",
+            "method": "taggallery",
             "apiuid": apiUID,
             "apikey": apiKey,
             "gid": gid,
@@ -1139,8 +1323,9 @@ public actor EHLiveService: ComicServiceProtocol {
     public func searchByImage(
         imageData: Data,
         filename: String = "lookup.jpg",
-        options: ImageSearchOptions = ImageSearchOptions()
-    ) async throws -> GalleryPageResult {
+        options: ImageSearchOptions = ImageSearchOptions(),
+        blockRules: [ContentBlockRule] = []
+    ) async throws -> (page: GalleryPageResult, nextPageURL: URL?) {
         let creds = await loadSession()
         let host = creds?.host ?? "e-hentai.org"
         let lookupURLString = host == "exhentai.org"
@@ -1179,34 +1364,84 @@ public actor EHLiveService: ComicServiceProtocol {
             request.setValue(creds.cookieHeaderValue, forHTTPHeaderField: "Cookie")
         }
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: creds)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
             throw blocked
         }
+        return try await parseAndFilterCatalogHTML(html: html, blockRules: blockRules)
+    }
+
+    /// Loads a continuation URL returned from an image search or custom catalog query.
+    public func fetchCatalogContinuation(
+        url: URL,
+        blockRules: [ContentBlockRule] = []
+    ) async throws -> (page: GalleryPageResult, nextPageURL: URL?) {
+        let creds = await loadSession()
+        let (html, status) = try await fetchText(url: url, credentials: creds)
+        if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
+            throw blocked
+        }
+        return try await parseAndFilterCatalogHTML(html: html, blockRules: blockRules)
+    }
+
+    private func parseAndFilterCatalogHTML(
+        html: String,
+        blockRules: [ContentBlockRule]
+    ) async throws -> (page: GalleryPageResult, nextPageURL: URL?) {
         let parsed = EHHTMLParser.parseCatalog(html: html)
+        let needsTagHydration = blockRules.contains { $0.isEnabled && $0.kind == .tagExact }
+        let needsUploaderHydration = blockRules.contains { $0.isEnabled && $0.kind == .uploaderExact }
         let summaries = try await hydrateCatalogSummaries(
             parsed: parsed,
-            limit: 50,
+            limit: max(50, parsed.refs.count),
             rankStartOffset: 0,
             isPopular: false,
             isWatched: false,
-            isToplist: false
+            isToplist: false,
+            requireTags: needsTagHydration,
+            requireUploader: needsUploaderHydration
         )
-        return GalleryPageResult(
-            items: summaries,
-            nextCursor: parsed.nextCursor,
-            totalCount: parsed.totalCountEstimate ?? summaries.count,
-            sourceMode: mode
+        let filtered = summaries.filter { gallery in
+            !blockRules.contains { $0.matches(gallery) }
+        }
+        return (
+            GalleryPageResult(
+                items: filtered,
+                nextCursor: parsed.nextCursor,
+                totalCount: parsed.totalCountEstimate ?? filtered.count,
+                sourceMode: mode
+            ),
+            parsed.nextPageURL
         )
     }
 
     /// Cloud Favorites batch move (`fav0`..`fav9`) or batch delete (`delete`).
-    public func batchModifyCloudFavorites(galleryIDs: [String], action: String) async throws {
+    public func batchModifyCloudFavorites(
+        galleryIDs: [String],
+        action: String,
+        activeCategoryIndex: Int? = nil,
+        activeQuery: String = ""
+    ) async throws {
         guard let creds = await loadSession() else { throw ComicServiceError.unauthorized }
         guard !galleryIDs.isEmpty else { return }
-        guard let url = URL(string: "https://\(creds.host)/favorites.php") else {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = creds.host
+        components.path = "/favorites.php"
+        var queryItems: [URLQueryItem] = []
+        if let activeCategoryIndex, (0...9).contains(activeCategoryIndex) {
+            queryItems.append(URLQueryItem(name: "favcat", value: String(activeCategoryIndex)))
+        }
+        let trimmedQuery = activeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            queryItems.append(URLQueryItem(name: "f_search", value: trimmedQuery))
+        }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        guard let url = components.url else {
             throw ComicServiceError.unknown("Invalid favorites URL")
         }
         var request = URLRequest(url: url)
@@ -1222,15 +1457,19 @@ public actor EHLiveService: ComicServiceProtocol {
         for gid in galleryIDs {
             items.append(URLQueryItem(name: "modifygids[]", value: gid))
         }
-        var comps = URLComponents()
-        comps.queryItems = items
-        request.httpBody = Data((comps.percentEncodedQuery ?? "").utf8)
+        request.httpBody = Self.encodeFormBody(items.map { ($0.name, $0.value ?? "") })
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: creds)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let html = String(data: data, encoding: .utf8) ?? ""
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: status) {
             throw blocked
+        }
+        if !(200..<400).contains(status) {
+            throw ComicServiceError.serviceBlocked(reason: "Cloud favorites update returned HTTP \(status).")
+        }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
         }
     }
 
@@ -1270,6 +1509,9 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
+        }
         return EHHTMLParser.parseMyTagsPage(html: html)
     }
 
@@ -1290,12 +1532,19 @@ public actor EHLiveService: ComicServiceProtocol {
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
+        if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
+            throw ComicServiceError.serviceBlocked(reason: rejection)
+        }
         return EHHTMLParser.parseMyTagsPage(html: html)
     }
 
     /// Open any gallery directly by pasted URL or `(gid, token)` reference without prior catalog listing.
     public func openGalleryByRef(_ ref: EHGalleryRef) async throws -> GalleryDetail {
-        if galleryCache[ref.idString] == nil {
+        let hadExisting = galleryCache[ref.idString] != nil
+        if let refHost = ref.host {
+            preferredHostByGallery[ref.idString] = refHost
+        }
+        if !hadExisting {
             let stub = GallerySummary(
                 id: ref.idString,
                 token: ref.token,
@@ -1322,7 +1571,15 @@ public actor EHLiveService: ComicServiceProtocol {
             )
             galleryCache[ref.idString] = stub
         }
-        return try await fetchDetail(galleryID: ref.idString, bypassCache: false)
+        do {
+            return try await fetchDetail(galleryID: ref.idString, bypassCache: false)
+        } catch {
+            if !hadExisting {
+                galleryCache.removeValue(forKey: ref.idString)
+            }
+            preferredHostByGallery.removeValue(forKey: ref.idString)
+            throw error
+        }
     }
 
     /// Direct HTTPS binary download for in-app Archive `.zip` import into offline library.
@@ -1344,7 +1601,7 @@ public actor EHLiveService: ComicServiceProtocol {
         if isPermittedCookieHost(url: url, credentials: credentials) {
             request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
         }
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: credentials)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw ComicServiceError.serviceBlocked(reason: "API returned HTTP \(code).")
@@ -1444,7 +1701,7 @@ public actor EHLiveService: ComicServiceProtocol {
         await enforceBatchSpacing()
         try Task.checkCancellation()
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: nil)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw ComicServiceError.serviceBlocked(reason: "Official gdata API returned HTTP \(code).")
@@ -1471,7 +1728,7 @@ public actor EHLiveService: ComicServiceProtocol {
     // MARK: - Low-Level Safe Transport
 
     private func fetchText(url: URL, credentials: EHSessionCredentials?) async throws -> (String, Int) {
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if let credentials, isPermittedCookieHost(url: url, credentials: credentials) {
@@ -1480,7 +1737,7 @@ public actor EHLiveService: ComicServiceProtocol {
 
         try Task.checkCancellation()
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: credentials)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         // Detect Sad Panda / image response when exhentai.org denies access (never bypass)
@@ -1492,37 +1749,78 @@ public actor EHLiveService: ComicServiceProtocol {
         return (text, status)
     }
 
+    public static func encodeFormBody(_ fields: [(String, String)]) -> Data {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._*")
+        let encoded = fields.map { key, value -> String in
+            let k = (key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key)
+                .replacingOccurrences(of: "%20", with: "+")
+            let v = (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value)
+                .replacingOccurrences(of: "%20", with: "+")
+            return "\(k)=\(v)"
+        }.joined(separator: "&")
+        return Data(encoded.utf8)
+    }
+
     private func postForm(url: URL, fields: [String: String], credentials: EHSessionCredentials) async throws -> (String, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
-        if isPermittedCookieHost(url: url, credentials: credentials) {
+        if Self.isPermittedCookieHost(url: url, credentials: credentials) {
             request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
         }
 
-        var form = URLComponents()
-        form.queryItems = fields.map { URLQueryItem(name: $0.key, value: $0.value) }
-        request.httpBody = Data((form.percentEncodedQuery ?? "").utf8)
+        request.httpBody = Self.encodeFormBody(fields.sorted { $0.key < $1.key })
 
         try Task.checkCancellation()
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: credentials)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         return (text, status)
     }
 
+    public static func isPermittedCookieHost(url: URL, credentials: EHSessionCredentials) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let rawHost = url.host()?.lowercased(),
+              !rawHost.isEmpty else {
+            return false
+        }
+        let configured = credentials.host.lowercased()
+        let allowedRoots: [String] = configured == "exhentai.org"
+            ? ["exhentai.org", "e-hentai.org"]
+            : ["e-hentai.org"]
+        for root in allowedRoots {
+            if rawHost == root || rawHost.hasSuffix(".\(root)") {
+                return true
+            }
+        }
+        return false
+    }
+
     private func isPermittedCookieHost(url: URL, credentials: EHSessionCredentials) -> Bool {
-        guard let host = url.host()?.lowercased() else { return false }
-        if host.hasSuffix(credentials.host.lowercased()) {
-            return true
-        }
-        // Allow home.php / toplist.php on e-hentai.org with user's authorized session when signed in
-        if host == "e-hentai.org" {
-            return true
-        }
+        Self.isPermittedCookieHost(url: url, credentials: credentials)
+    }
+
+    /// Validates that binary data begins with a known raster image header (JPEG/PNG/GIF/WebP/BMP/HEIF/AVIF).
+    public static func isValidRasterImageData(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        let bytes = [UInt8](data.prefix(16))
+        // JPEG: FF D8 FF
+        if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF { return true }
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 { return true }
+        // GIF: GIF87a / GIF89a
+        if bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38 { return true }
+        // WebP: RIFF....WEBP
+        if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 { return true }
+        // BMP: BM
+        if bytes[0] == 0x42 && bytes[1] == 0x4D { return true }
+        // ISO BMFF (AVIF / HEIC / HEIF): ....ftyp
+        if bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 { return true }
         return false
     }
 
@@ -1530,16 +1828,19 @@ public actor EHLiveService: ComicServiceProtocol {
         if url.absoluteString.contains("/509.gif") || url.absoluteString.contains("/509s.gif") {
             throw ComicServiceError.quotaExceeded
         }
+        guard url.scheme?.lowercased() == "https" else {
+            throw ComicServiceError.serviceBlocked(reason: "Only HTTPS image transfers are permitted.")
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
-        if let credentials, isPermittedCookieHost(url: url, credentials: credentials) {
+        if let credentials, Self.isPermittedCookieHost(url: url, credentials: credentials) {
             request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
         }
 
         try Task.checkCancellation()
 
-        let (data, response) = try await performRequest(request)
+        let (data, response) = try await performRequest(request, credentials: credentials)
         if let http = response as? HTTPURLResponse {
             if let finalURL = http.url?.absoluteString,
                finalURL.contains("/509.gif") || finalURL.contains("/509s.gif") {
@@ -1554,13 +1855,21 @@ public actor EHLiveService: ComicServiceProtocol {
                 }
                 throw ComicServiceError.serviceBlocked(reason: "Image host returned HTTP \(http.statusCode).")
             }
+            if let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased(),
+               contentType.contains("text/html") || contentType.contains("text/plain") {
+                throw ComicServiceError.corruptImage(pageIndex: 0)
+            }
         }
         return data
     }
 
-    private func performRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+    private func performRequest(_ request: URLRequest, credentials: EHSessionCredentials? = nil) async throws -> (Data, URLResponse) {
+        if let url = request.url, url.scheme?.lowercased() != "https" {
+            throw ComicServiceError.serviceBlocked(reason: "Insecure non-HTTPS request blocked.")
+        }
+        let redirectDelegate = StrictHTTPSRedirectDelegate(credentials: credentials)
         do {
-            return try await session.data(for: request)
+            return try await session.data(for: request, delegate: redirectDelegate)
         } catch let error as URLError {
             switch error.code {
             case .cancelled:
@@ -1589,6 +1898,33 @@ public actor EHLiveService: ComicServiceProtocol {
     private static func slotColor(_ index: Int) -> String {
         let tokens = ["blue", "indigo", "teal", "orange", "green", "purple", "pink", "red", "yellow", "gray"]
         return tokens[index % tokens.count]
+    }
+}
+
+private final class StrictHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let credentials: EHSessionCredentials?
+
+    init(credentials: EHSessionCredentials?) {
+        self.credentials = credentials
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        guard let targetURL = request.url, targetURL.scheme?.lowercased() == "https" else {
+            // Block any redirect that downgrades to non-HTTPS
+            return nil
+        }
+        var sanitized = request
+        if let credentials, EHLiveService.isPermittedCookieHost(url: targetURL, credentials: credentials) {
+            sanitized.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+        } else {
+            sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+        return sanitized
     }
 }
 

@@ -118,66 +118,28 @@ public actor MockComicService: ComicServiceProtocol {
         }
 
         // 2. Category, rating, pages, language, date seek, keyword/tag & block rules
-        let trimmedQuery = filter.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queryTokens = trimmedQuery.split(separator: " ").map(String.init)
-
         filtered = filtered.filter { gallery in
-            guard filter.includedCategories.contains(gallery.category) else { return false }
-            guard gallery.rating >= Double(filter.minRating) else { return false }
-            if let minP = filter.minPages, gallery.pageCount < minP { return false }
-            if let maxP = filter.maxPages, gallery.pageCount > maxP { return false }
-            if let lang = filter.language, !lang.isEmpty,
-               gallery.language.caseInsensitiveCompare(lang) != .orderedSame {
-                return false
-            }
-            if let seekDate = filter.seekBeforeDate, gallery.publishedAt > seekDate {
-                return false
-            }
+            guard filter.matches(gallery) else { return false }
             for rule in blockRules where rule.matches(gallery) {
                 return false
-            }
-            for token in queryTokens {
-                let clean = token.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$", with: "")
-                if clean.contains(":") {
-                    let parts = clean.split(separator: ":", maxSplits: 1).map(String.init)
-                    if parts.count == 2 {
-                        let ns = parts[0]
-                        let val = parts[1]
-                        if ns.caseInsensitiveCompare("uploader") == .orderedSame {
-                            guard gallery.uploader.localizedCaseInsensitiveContains(val) else { return false }
-                        } else {
-                            let tagMatch = gallery.tags.contains {
-                                $0.namespace.caseInsensitiveCompare(ns) == .orderedSame &&
-                                $0.name.localizedCaseInsensitiveContains(val)
-                            }
-                            guard tagMatch else { return false }
-                        }
-                        continue
-                    }
-                }
-                let textMatch = gallery.title.localizedCaseInsensitiveContains(clean)
-                    || gallery.subtitle.localizedCaseInsensitiveContains(clean)
-                    || gallery.uploader.localizedCaseInsensitiveContains(clean)
-                    || gallery.tags.contains { $0.name.localizedCaseInsensitiveContains(clean) }
-                if !textMatch { return false }
             }
             return true
         }
 
-        // 3. Sort (preserve rank order for Toplist unless explicitly changed)
-        if source != .toplist {
-            switch filter.sortOption {
-            case .newest:
-                filtered.sort { $0.publishedAt > $1.publishedAt }
-            case .highestRated:
-                filtered.sort { $0.rating > $1.rating }
-            case .mostPages:
-                filtered.sort { $0.pageCount > $1.pageCount }
-            case .titleAscending:
-                filtered.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        // 3. Sort (preserve distinct rank orders across Toplist timeframes unless user explicitly changed sort)
+        if source != .toplist || filter.sortOption != .newest {
+            filtered = filter.applySort(to: filtered, preserveDefaultOrder: false)
+        } else {
+            switch toplistTimeframe {
+            case .yesterday:
+                filtered.sort { ($0.publishedAt, $0.rating) > ($1.publishedAt, $1.rating) }
+            case .pastMonth:
+                filtered.sort { ($0.rating, $0.pageCount) > ($1.rating, $1.pageCount) }
+            case .pastYear:
+                filtered.sort { ($0.ratingCount, $0.rating) > ($1.ratingCount, $1.rating) }
+            case .allTime:
+                filtered.sort { ($0.rankPosition ?? 999) < ($1.rankPosition ?? 999) }
             }
-        } else if toplistTimeframe == .yesterday {
-            filtered.sort { $0.rating > $1.rating }
         }
 
         // 4. Cursor pagination

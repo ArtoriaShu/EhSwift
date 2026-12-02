@@ -16,13 +16,22 @@ public struct HistoryView: View {
         self.isSplitMode = isSplitMode
     }
 
+    private var l10n: L10n { store.l10n }
+
     public var body: some View {
         Group {
             if store.history.isEmpty {
                 ContentUnavailableView(
-                    "No Reading History",
+                    l10n.t(en: "No Reading History", zhHans: "暂无阅读历史", zhHant: "暫無閱讀歷史", ja: "閲覧履歴はありません"),
                     systemImage: "clock.arrow.circlepath",
-                    description: Text("Galleries you open or read appear here with durable page progress that survives cache cleanup.")
+                    description: Text(
+                        l10n.t(
+                            en: "Galleries you open or read appear here with durable page progress that survives cache cleanup.",
+                            zhHans: "您打开或阅读过的画廊会显示在这里，阅读进度独立持久保存，清理缓存也不会丢失。",
+                            zhHant: "您開啟或閱讀過的畫廊會顯示在這裡，閱讀進度獨立持久保存，清理快取也不會遺失。",
+                            ja: "閲覧したギャラリーがここに表示されます。キャッシュを消去してもページ進捗は保持されます。"
+                        )
+                    )
                 )
             } else {
                 List {
@@ -32,7 +41,7 @@ public struct HistoryView: View {
                                 Button(role: .destructive) {
                                     Task { await store.removeHistory(galleryID: entry.gallery.id) }
                                 } label: {
-                                    Label("Delete", systemImage: "trash")
+                                    Label(l10n.delete, systemImage: "trash")
                                 }
                             }
                     }
@@ -40,26 +49,42 @@ public struct HistoryView: View {
                 .listStyle(.insetGrouped)
             }
         }
-        .navigationTitle(store.l10n.tabTitle(.history))
+        .navigationTitle(l10n.tabTitle(.history))
         .toolbar {
             if !store.history.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear", role: .destructive) {
+                    Button(l10n.clear, role: .destructive) {
                         showClearConfirm = true
                     }
                 }
             }
         }
-        .confirmationDialog("Clear Reading History", isPresented: $showClearConfirm) {
-            Button("Clear History List Only", role: .destructive) {
+        .confirmationDialog(
+            l10n.t(en: "Clear Reading History", zhHans: "清空阅读历史", zhHant: "清空閱讀歷史", ja: "閲覧履歴を消去"),
+            isPresented: $showClearConfirm
+        ) {
+            Button(
+                l10n.t(en: "Clear History List Only", zhHans: "仅清空历史列表", zhHant: "僅清空歷史清單", ja: "履歴リストのみ消去"),
+                role: .destructive
+            ) {
                 Task { await store.clearHistory(resetProgress: false) }
             }
-            Button("Clear History & Reset Page Progress", role: .destructive) {
+            Button(
+                l10n.t(en: "Clear History & Reset Page Progress", zhHans: "清空历史并重置阅读进度", zhHant: "清空歷史並重設閱讀進度", ja: "履歴とページ進捗をすべて消去"),
+                role: .destructive
+            ) {
                 Task { await store.clearHistory(resetProgress: true) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(l10n.cancel, role: .cancel) {}
         } message: {
-            Text("Choose whether to keep saved page positions for your favorites and downloads.")
+            Text(
+                l10n.t(
+                    en: "Choose whether to keep saved page positions for your favorites and downloads.",
+                    zhHans: "可选择是否为收藏与离线下载保留已记录的阅读页码进度。",
+                    zhHant: "可選擇是否為收藏與離線下載保留已記錄的閱讀頁碼進度。",
+                    ja: "お気に入りやダウンロード済み作品のページ位置を保持するか選択してください。"
+                )
+            )
         }
     }
 
@@ -76,9 +101,16 @@ public struct HistoryView: View {
                     .lineLimit(2)
 
                 HStack {
-                    Text("Page \(entry.progress.currentPageIndex + 1) of \(entry.progress.totalPages)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    Text(
+                        l10n.t(
+                            en: "Page \(entry.progress.currentPageIndex + 1) of \(entry.progress.totalPages)",
+                            zhHans: "第 \(entry.progress.currentPageIndex + 1) / \(entry.progress.totalPages) 页",
+                            zhHant: "第 \(entry.progress.currentPageIndex + 1) / \(entry.progress.totalPages) 頁",
+                            ja: "\(entry.progress.currentPageIndex + 1) / \(entry.progress.totalPages) ページ"
+                        )
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
                     Spacer()
                     Text(entry.lastOpenedAt, style: .relative)
                         .font(.caption2)
@@ -99,7 +131,14 @@ public struct HistoryView: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.tint)
-        .accessibilityLabel("Resume reading \(entry.gallery.title) at page \(entry.progress.currentPageIndex + 1)")
+        .accessibilityLabel(
+            l10n.t(
+                en: "Resume reading \(entry.gallery.title) at page \(entry.progress.currentPageIndex + 1)",
+                zhHans: "继续阅读 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 页",
+                zhHant: "繼續閱讀 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 頁",
+                ja: "\(entry.gallery.title) の \(entry.progress.currentPageIndex + 1) ページから再開"
+            )
+        )
 
         HStack(spacing: 8) {
             if isSplitMode {

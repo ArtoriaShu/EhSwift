@@ -747,6 +747,7 @@ public struct GalleryDetail: Codable, Sendable, Hashable {
     public let summary: GallerySummary
     public let previewPageIndices: [Int]
     public let previewThumbnails: [Int: GalleryPreviewThumbnail]
+    public let pagesPerPreviewBatch: Int
     public let versionLinks: [GalleryVersionLink]
     public let sourceMode: ServiceMode
     public let fetchedAt: Date
@@ -755,6 +756,7 @@ public struct GalleryDetail: Codable, Sendable, Hashable {
         summary: GallerySummary,
         previewPageIndices: [Int],
         previewThumbnails: [Int: GalleryPreviewThumbnail] = [:],
+        pagesPerPreviewBatch: Int = 20,
         versionLinks: [GalleryVersionLink] = [],
         sourceMode: ServiceMode,
         fetchedAt: Date = Date()
@@ -762,6 +764,7 @@ public struct GalleryDetail: Codable, Sendable, Hashable {
         self.summary = summary
         self.previewPageIndices = previewPageIndices
         self.previewThumbnails = previewThumbnails
+        self.pagesPerPreviewBatch = max(1, pagesPerPreviewBatch)
         self.versionLinks = versionLinks
         self.sourceMode = sourceMode
         self.fetchedAt = fetchedAt
@@ -862,6 +865,7 @@ public struct SearchFilter: Codable, Sendable, Hashable {
         minPages == nil &&
         maxPages == nil &&
         (language == nil || language?.isEmpty == true) &&
+        sortOption == .newest &&
         seekBeforeDate == nil &&
         !includeExpunged &&
         !onlyWithTorrents &&
@@ -877,11 +881,142 @@ public struct SearchFilter: Codable, Sendable, Hashable {
         if minRating > 1 { count += 1 }
         if minPages != nil || maxPages != nil { count += 1 }
         if let lang = language, !lang.isEmpty { count += 1 }
+        if sortOption != .newest { count += 1 }
         if seekBeforeDate != nil { count += 1 }
         if includeExpunged { count += 1 }
         if onlyWithTorrents { count += 1 }
         if !searchName || !searchTags || searchDescription || searchTorrents { count += 1 }
         return count
+    }
+
+    /// Evaluates whether a gallery matches this filter locally (used for Mock mode and for Live feeds
+    /// like Popular / Toplist where the remote endpoint does not accept server-side query parameters).
+    public func matches(_ gallery: GallerySummary) -> Bool {
+        guard includedCategories.contains(gallery.category) else { return false }
+        if minRating > 1, gallery.rating < Double(minRating) {
+            return false
+        }
+        if let minP = minPages, gallery.pageCount < minP { return false }
+        if let maxP = maxPages, gallery.pageCount > maxP { return false }
+        if let lang = language?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
+            let directMatch = gallery.language.caseInsensitiveCompare(lang) == .orderedSame
+            let tagMatch = gallery.tags.contains {
+                $0.namespace.caseInsensitiveCompare("language") == .orderedSame &&
+                $0.name.caseInsensitiveCompare(lang) == .orderedSame
+            }
+            if !directMatch && !tagMatch {
+                return false
+            }
+        }
+        if let seekDate = seekBeforeDate, gallery.publishedAt > seekDate {
+            return false
+        }
+
+        for rawToken in Self.tokenizeQuery(keyword) {
+            let isNegated = rawToken.hasPrefix("-") && rawToken.count > 1
+            let tokenBody = isNegated ? String(rawToken.dropFirst()) : rawToken
+            let isExact = tokenBody.hasSuffix("$") || tokenBody.hasSuffix("$\"")
+            let clean = tokenBody.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$", with: "")
+            guard !clean.isEmpty else { continue }
+
+            let tokenMatched: Bool
+            if clean.contains(":") {
+                let parts = clean.split(separator: ":", maxSplits: 1).map(String.init)
+                if parts.count == 2 {
+                    let ns = parts[0]
+                    let val = parts[1]
+                    if ns.caseInsensitiveCompare("uploader") == .orderedSame {
+                        tokenMatched = isExact
+                            ? gallery.uploader.caseInsensitiveCompare(val) == .orderedSame
+                            : gallery.uploader.localizedCaseInsensitiveContains(val)
+                    } else if ns.caseInsensitiveCompare("language") == .orderedSame {
+                        let direct = isExact
+                            ? gallery.language.caseInsensitiveCompare(val) == .orderedSame
+                            : gallery.language.localizedCaseInsensitiveContains(val)
+                        let tagHit = gallery.tags.contains {
+                            $0.namespace.caseInsensitiveCompare("language") == .orderedSame &&
+                            (isExact
+                                ? $0.name.caseInsensitiveCompare(val) == .orderedSame
+                                : $0.name.localizedCaseInsensitiveContains(val))
+                        }
+                        tokenMatched = direct || tagHit
+                    } else {
+                        tokenMatched = searchTags && gallery.tags.contains {
+                            $0.namespace.caseInsensitiveCompare(ns) == .orderedSame &&
+                            (isExact
+                                ? $0.name.caseInsensitiveCompare(val) == .orderedSame
+                                : $0.name.localizedCaseInsensitiveContains(val))
+                        }
+                    }
+                } else {
+                    tokenMatched = false
+                }
+            } else {
+                let titleMatch = searchName && (
+                    gallery.title.localizedCaseInsensitiveContains(clean)
+                        || gallery.subtitle.localizedCaseInsensitiveContains(clean)
+                        || gallery.uploader.localizedCaseInsensitiveContains(clean)
+                )
+                let tagMatch = searchTags && gallery.tags.contains { tag in
+                    (isExact
+                        ? tag.name.caseInsensitiveCompare(clean) == .orderedSame
+                        : tag.name.localizedCaseInsensitiveContains(clean))
+                        || (TagTranslationService.shared.translate(namespace: tag.namespace, name: tag.name)?.localizedCaseInsensitiveContains(clean) == true)
+                }
+                tokenMatched = titleMatch || tagMatch
+            }
+
+            if isNegated {
+                if tokenMatched { return false }
+            } else {
+                if !tokenMatched { return false }
+            }
+        }
+        return true
+    }
+
+    public func applySort(to galleries: [GallerySummary], preserveDefaultOrder: Bool) -> [GallerySummary] {
+        switch sortOption {
+        case .newest:
+            return preserveDefaultOrder ? galleries : galleries.sorted { $0.publishedAt > $1.publishedAt }
+        case .highestRated:
+            return galleries.sorted {
+                if $0.rating != $1.rating { return $0.rating > $1.rating }
+                return $0.publishedAt > $1.publishedAt
+            }
+        case .mostPages:
+            return galleries.sorted {
+                if $0.pageCount != $1.pageCount { return $0.pageCount > $1.pageCount }
+                return $0.publishedAt > $1.publishedAt
+            }
+        case .titleAscending:
+            return galleries.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
+
+    private static func tokenizeQuery(_ raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var tokens: [String] = []
+        var current = ""
+        var inQuotes = false
+        for ch in trimmed {
+            if ch == "\"" {
+                inQuotes.toggle()
+                current.append(ch)
+            } else if ch.isWhitespace && !inQuotes {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        return tokens
     }
 
     public func validationError() -> String? {
@@ -923,13 +1058,34 @@ public struct SavedQuickSearch: Codable, Sendable, Hashable, Identifiable {
     public let id: UUID
     public var name: String
     public var filter: SearchFilter
+    public var feedSource: FeedSource?
     public var createdAt: Date
 
-    public init(id: UUID = UUID(), name: String, filter: SearchFilter, createdAt: Date = Date()) {
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        filter: SearchFilter,
+        feedSource: FeedSource? = nil,
+        createdAt: Date = Date()
+    ) {
         self.id = id
         self.name = name
         self.filter = filter
+        self.feedSource = feedSource
         self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, filter, feedSource, createdAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.filter = try c.decode(SearchFilter.self, forKey: .filter)
+        self.feedSource = try c.decodeIfPresent(FeedSource.self, forKey: .feedSource)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
     }
 }
 

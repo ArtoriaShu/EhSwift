@@ -8,6 +8,8 @@ public enum LocalArchiveError: Error, Sendable, LocalizedError {
     case invalidZipFormat
     case unsupportedCompression(UInt16)
     case decompressionFailed
+    case checksumMismatch
+    case archiveTooLarge
     case noImagesFound
 
     public var errorDescription: String? {
@@ -15,64 +17,128 @@ public enum LocalArchiveError: Error, Sendable, LocalizedError {
         case .invalidZipFormat: "The file is not a valid ZIP / CBZ archive."
         case .unsupportedCompression(let method): "Unsupported ZIP compression method (\(method))."
         case .decompressionFailed: "Failed to decompress entry inside archive."
+        case .checksumMismatch: "Archive entry failed CRC-32 or size integrity check."
+        case .archiveTooLarge: "Archive exceeds safe memory, quota, or ZIP32 size limits."
         case .noImagesFound: "No supported comic image pages were found inside the archive."
         }
     }
 }
 
 public enum LocalArchiveManager {
+    public static let defaultMaxEntryBytes: Int = 64 * 1024 * 1024
+    public static let defaultMaxTotalExpandedBytes: Int64 = 1024 * 1024 * 1024
+    public static let maxEntryCount: Int = 5_000
+
     private static let supportedImageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "avif"
     ]
 
-    /// Extracts all image entries from a standard `.zip` / `.cbz` archive (supports Stored=0 & Deflate=8)
-    /// sorted naturally by filename (`1.jpg`, `2.jpg`, ..., `10.jpg`).
-    public static func extractImageEntries(from zipData: Data) throws -> [(filename: String, data: Data)] {
-        let bytes = [UInt8](zipData)
-        guard bytes.count >= 22 else { throw LocalArchiveError.invalidZipFormat }
+    private struct CentralEntry {
+        let filename: String
+        let method: UInt16
+        let expectedCRC32: UInt32
+        let compressedSize: Int
+        let uncompressedSize: Int
+        let localHeaderOffset: Int
+    }
 
-        // Locate End of Central Directory (EOCD) signature 0x06054b50 from end
-        let searchStart = max(0, bytes.count - 65_557)
-        var eocdOffset: Int?
-        var idx = bytes.count - 22
-        while idx >= searchStart {
-            if bytes[idx] == 0x50 && bytes[idx + 1] == 0x4b && bytes[idx + 2] == 0x05 && bytes[idx + 3] == 0x06 {
-                eocdOffset = idx
+    /// Extracts all image entries from an in-memory `.zip` / `.cbz` archive (supports Stored=0 & Deflate=8)
+    /// with strict entry/total size limits, CRC-32 verification, and natural filename sorting.
+    public static func extractImageEntries(
+        from zipData: Data,
+        maxTotalBytes: Int64 = defaultMaxTotalExpandedBytes,
+        validateImages: Bool = false
+    ) throws -> [(filename: String, data: Data)] {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("extract-\(UUID().uuidString).zip")
+        try zipData.write(to: tempURL, options: [.atomic])
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        var results: [(filename: String, data: Data)] = []
+        _ = try streamImageEntries(
+            fromFileAt: tempURL,
+            maxTotalBytes: maxTotalBytes,
+            validateImages: validateImages
+        ) { filename, data in
+            results.append((filename: filename, data: data))
+        }
+        return results
+    }
+
+    /// Streams image entries one-by-one from a ZIP/CBZ file on disk without loading the full archive or all pages into memory.
+    /// Validates entry bounds, total expanded size against `maxTotalBytes`, size match, and CRC-32 before invoking `onEntry`.
+    @discardableResult
+    public static func streamImageEntries(
+        fromFileAt fileURL: URL,
+        maxTotalBytes: Int64 = defaultMaxTotalExpandedBytes,
+        validateImages: Bool = true,
+        onEntry: (String, Data) throws -> Void
+    ) throws -> (pageCount: Int, totalBytes: Int64) {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        let fileSize64 = try handle.seekToEnd()
+        guard fileSize64 >= 22, fileSize64 <= UInt64(Int.max) else {
+            throw LocalArchiveError.invalidZipFormat
+        }
+        let fileSize = Int(fileSize64)
+
+        // Read tail window (up to 65,557 bytes) to find End of Central Directory (EOCD)
+        let tailLen = min(fileSize, 65_557)
+        let tailStart = fileSize - tailLen
+        try handle.seek(toOffset: UInt64(tailStart))
+        let tailData = try handle.read(upToCount: tailLen) ?? Data()
+        let tailBytes = [UInt8](tailData)
+        guard tailBytes.count >= 22 else { throw LocalArchiveError.invalidZipFormat }
+
+        var eocdRelOffset: Int?
+        var idx = tailBytes.count - 22
+        while idx >= 0 {
+            if tailBytes[idx] == 0x50 && tailBytes[idx + 1] == 0x4b && tailBytes[idx + 2] == 0x05 && tailBytes[idx + 3] == 0x06 {
+                eocdRelOffset = idx
                 break
             }
             idx -= 1
         }
-        guard let eocd = eocdOffset else { throw LocalArchiveError.invalidZipFormat }
+        guard let eocd = eocdRelOffset else { throw LocalArchiveError.invalidZipFormat }
 
-        let totalEntries = Int(readUInt16LE(bytes, eocd + 10))
-        let cdOffset = Int(readUInt32LE(bytes, eocd + 16))
-        guard cdOffset >= 0 && cdOffset < bytes.count else { throw LocalArchiveError.invalidZipFormat }
+        let totalEntries = Int(readUInt16LE(tailBytes, eocd + 10))
+        let cdSize = Int(readUInt32LE(tailBytes, eocd + 12))
+        let cdOffset = Int(readUInt32LE(tailBytes, eocd + 16))
+        guard totalEntries <= maxEntryCount else { throw LocalArchiveError.archiveTooLarge }
+        guard cdOffset >= 0, cdSize >= 0, cdOffset + cdSize <= fileSize, cdSize <= 32 * 1024 * 1024 else {
+            throw LocalArchiveError.invalidZipFormat
+        }
 
-        var cursor = cdOffset
-        var images: [(filename: String, data: Data)] = []
+        try handle.seek(toOffset: UInt64(cdOffset))
+        let cdData = try handle.read(upToCount: cdSize) ?? Data()
+        let cdBytes = [UInt8](cdData)
+
+        var cursor = 0
+        var entries: [CentralEntry] = []
+        var declaredTotalExpanded: Int64 = 0
 
         for _ in 0..<totalEntries {
-            guard cursor + 46 <= bytes.count else { break }
-            guard bytes[cursor] == 0x50 && bytes[cursor + 1] == 0x4b
-                    && bytes[cursor + 2] == 0x01 && bytes[cursor + 3] == 0x02 else {
+            guard cursor + 46 <= cdBytes.count else { break }
+            guard cdBytes[cursor] == 0x50 && cdBytes[cursor + 1] == 0x4b
+                    && cdBytes[cursor + 2] == 0x01 && cdBytes[cursor + 3] == 0x02 else {
                 break
             }
 
-            let method = readUInt16LE(bytes, cursor + 10)
-            let compressedSize = Int(readUInt32LE(bytes, cursor + 20))
-            let uncompressedSize = Int(readUInt32LE(bytes, cursor + 24))
-            let nameLen = Int(readUInt16LE(bytes, cursor + 28))
-            let extraLen = Int(readUInt16LE(bytes, cursor + 30))
-            let commentLen = Int(readUInt16LE(bytes, cursor + 32))
-            let localHeaderOffset = Int(readUInt32LE(bytes, cursor + 42))
+            let method = readUInt16LE(cdBytes, cursor + 10)
+            let crc32 = readUInt32LE(cdBytes, cursor + 16)
+            let compressedSize = Int(readUInt32LE(cdBytes, cursor + 20))
+            let uncompressedSize = Int(readUInt32LE(cdBytes, cursor + 24))
+            let nameLen = Int(readUInt16LE(cdBytes, cursor + 28))
+            let extraLen = Int(readUInt16LE(cdBytes, cursor + 30))
+            let commentLen = Int(readUInt16LE(cdBytes, cursor + 32))
+            let localHeaderOffset = Int(readUInt32LE(cdBytes, cursor + 42))
 
-            guard cursor + 46 + nameLen <= bytes.count else { break }
-            let nameData = Data(bytes[(cursor + 46)..<(cursor + 46 + nameLen)])
+            guard cursor + 46 + nameLen <= cdBytes.count else { break }
+            let nameData = Data(cdBytes[(cursor + 46)..<(cursor + 46 + nameLen)])
             let filename = String(data: nameData, encoding: .utf8) ?? ""
-
             cursor += 46 + nameLen + extraLen + commentLen
 
-            // Skip directories and macOS resource forks
             guard !filename.hasSuffix("/"),
                   !filename.contains("__MACOSX"),
                   !(URL(fileURLWithPath: filename).lastPathComponent.hasPrefix("._")) else {
@@ -82,66 +148,126 @@ public enum LocalArchiveManager {
             let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
             guard supportedImageExtensions.contains(ext) else { continue }
 
-            // Read Local File Header to find exact payload offset
-            guard localHeaderOffset + 30 <= bytes.count,
-                  bytes[localHeaderOffset] == 0x50 && bytes[localHeaderOffset + 1] == 0x4b
-                    && bytes[localHeaderOffset + 2] == 0x03 && bytes[localHeaderOffset + 3] == 0x04 else {
-                continue
+            guard compressedSize >= 0,
+                  uncompressedSize >= 0,
+                  compressedSize <= defaultMaxEntryBytes,
+                  uncompressedSize <= defaultMaxEntryBytes else {
+                throw LocalArchiveError.archiveTooLarge
             }
-            let localNameLen = Int(readUInt16LE(bytes, localHeaderOffset + 26))
-            let localExtraLen = Int(readUInt16LE(bytes, localHeaderOffset + 28))
-            let payloadStart = localHeaderOffset + 30 + localNameLen + localExtraLen
-            let payloadEnd = payloadStart + compressedSize
-            guard payloadStart >= 0 && payloadEnd <= bytes.count else { continue }
+            declaredTotalExpanded += Int64(max(uncompressedSize, compressedSize))
+            if declaredTotalExpanded > maxTotalBytes {
+                throw LocalArchiveError.archiveTooLarge
+            }
 
-            let compressedSlice = Data(bytes[payloadStart..<payloadEnd])
+            entries.append(
+                CentralEntry(
+                    filename: filename,
+                    method: method,
+                    expectedCRC32: crc32,
+                    compressedSize: compressedSize,
+                    uncompressedSize: uncompressedSize,
+                    localHeaderOffset: localHeaderOffset
+                )
+            )
+        }
+
+        guard !entries.isEmpty else { throw LocalArchiveError.noImagesFound }
+        entries.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
+
+        var emittedPages = 0
+        var actualTotalBytes: Int64 = 0
+
+        for entry in entries {
+            guard entry.localHeaderOffset >= 0, entry.localHeaderOffset + 30 <= fileSize else {
+                throw LocalArchiveError.invalidZipFormat
+            }
+            try handle.seek(toOffset: UInt64(entry.localHeaderOffset))
+            guard let localHeaderData = try handle.read(upToCount: 30), localHeaderData.count == 30 else {
+                throw LocalArchiveError.invalidZipFormat
+            }
+            let lhBytes = [UInt8](localHeaderData)
+            guard lhBytes[0] == 0x50 && lhBytes[1] == 0x4b && lhBytes[2] == 0x03 && lhBytes[3] == 0x04 else {
+                throw LocalArchiveError.invalidZipFormat
+            }
+            let localNameLen = Int(readUInt16LE(lhBytes, 26))
+            let localExtraLen = Int(readUInt16LE(lhBytes, 28))
+            let payloadStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen
+            let payloadEnd = payloadStart + entry.compressedSize
+            guard payloadStart >= 0, payloadEnd <= fileSize else {
+                throw LocalArchiveError.invalidZipFormat
+            }
+
+            try handle.seek(toOffset: UInt64(payloadStart))
+            let compressedSlice = try handle.read(upToCount: entry.compressedSize) ?? Data()
+            guard compressedSlice.count == entry.compressedSize else {
+                throw LocalArchiveError.invalidZipFormat
+            }
+
             let fileData: Data
-            switch method {
+            switch entry.method {
             case 0:
                 fileData = compressedSlice
             case 8:
-                fileData = try inflateRawDeflate(compressedSlice, expectedSize: max(uncompressedSize, compressedSize * 4))
+                let cap = min(defaultMaxEntryBytes, max(entry.uncompressedSize, entry.compressedSize * 4))
+                fileData = try inflateRawDeflate(compressedSlice, expectedSize: entry.uncompressedSize, maxOutputBytes: cap)
             default:
-                throw LocalArchiveError.unsupportedCompression(method)
+                throw LocalArchiveError.unsupportedCompression(entry.method)
             }
-            if !fileData.isEmpty {
-                images.append((filename: filename, data: fileData))
+
+            guard !fileData.isEmpty else { continue }
+            if entry.uncompressedSize > 0 && fileData.count != entry.uncompressedSize {
+                throw LocalArchiveError.checksumMismatch
             }
+            if entry.expectedCRC32 != 0 && computeCRC32(fileData) != entry.expectedCRC32 {
+                throw LocalArchiveError.checksumMismatch
+            }
+            if validateImages && !EHLiveService.isValidRasterImageData(fileData) {
+                throw LocalArchiveError.decompressionFailed
+            }
+
+            actualTotalBytes += Int64(fileData.count)
+            if actualTotalBytes > maxTotalBytes {
+                throw LocalArchiveError.archiveTooLarge
+            }
+
+            try onEntry(entry.filename, fileData)
+            emittedPages += 1
         }
 
-        guard !images.isEmpty else { throw LocalArchiveError.noImagesFound }
-        images.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
-        return images
+        guard emittedPages > 0 else { throw LocalArchiveError.noImagesFound }
+        return (emittedPages, actualTotalBytes)
     }
 
-    /// Creates a standard Store-mode `.cbz` archive (images are already compressed JPEG/PNG/WebP).
+    /// Creates a standard Store-mode `.cbz` archive in memory (for small archives & tests).
     public static func createCBZArchive(pages: [(filename: String, data: Data)]) -> Data {
         var output = Data()
         var centralDirectory = Data()
         var entryCount: UInt16 = 0
 
         for page in pages {
+            guard entryCount < UInt16.max else { break }
             let nameBytes = Data(page.filename.utf8)
+            guard nameBytes.count <= Int(UInt16.max),
+                  output.count <= Int(UInt32.max),
+                  page.data.count <= Int(UInt32.max) else { break }
             let localOffset = UInt32(output.count)
             let crc = computeCRC32(page.data)
             let size = UInt32(page.data.count)
 
-            // Local file header (30 bytes + name)
             appendUInt32LE(&output, 0x04034b50)
-            appendUInt16LE(&output, 20) // version needed
-            appendUInt16LE(&output, 0x0800) // UTF-8 filename flag
-            appendUInt16LE(&output, 0) // method: store
-            appendUInt16LE(&output, 0) // mod time
-            appendUInt16LE(&output, 0) // mod date
+            appendUInt16LE(&output, 20)
+            appendUInt16LE(&output, 0x0800)
+            appendUInt16LE(&output, 0)
+            appendUInt16LE(&output, 0)
+            appendUInt16LE(&output, 0)
             appendUInt32LE(&output, crc)
             appendUInt32LE(&output, size)
             appendUInt32LE(&output, size)
             appendUInt16LE(&output, UInt16(nameBytes.count))
-            appendUInt16LE(&output, 0) // extra len
+            appendUInt16LE(&output, 0)
             output.append(nameBytes)
             output.append(page.data)
 
-            // Central directory record (46 bytes + name)
             appendUInt32LE(&centralDirectory, 0x02014b50)
             appendUInt16LE(&centralDirectory, 20)
             appendUInt16LE(&centralDirectory, 20)
@@ -161,14 +287,13 @@ public enum LocalArchiveManager {
             appendUInt32LE(&centralDirectory, localOffset)
             centralDirectory.append(nameBytes)
 
-            entryCount &+= 1
+            entryCount += 1
         }
 
-        let cdOffset = UInt32(output.count)
-        let cdSize = UInt32(centralDirectory.count)
+        let cdOffset = UInt32(min(output.count, Int(UInt32.max)))
+        let cdSize = UInt32(min(centralDirectory.count, Int(UInt32.max)))
         output.append(centralDirectory)
 
-        // End of Central Directory (22 bytes)
         appendUInt32LE(&output, 0x06054b50)
         appendUInt16LE(&output, 0)
         appendUInt16LE(&output, 0)
@@ -181,18 +306,118 @@ public enum LocalArchiveManager {
         return output
     }
 
+    /// Streams a Store-mode `.cbz` archive directly to `destinationURL` with explicit ZIP32 bounds checks.
+    public static func writeCBZArchive(
+        fromFiles files: [(filename: String, fileURL: URL)],
+        to destinationURL: URL
+    ) throws {
+        guard !files.isEmpty else { throw LocalArchiveError.noImagesFound }
+        guard files.count <= Int(UInt16.max) else { throw LocalArchiveError.archiveTooLarge }
+
+        let tempURL = destinationURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(UUID().uuidString).cbz.tmp")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let outHandle = try FileHandle(forWritingTo: tempURL)
+        defer { try? outHandle.close() }
+
+        var centralDirectory = Data()
+        var currentOffset: UInt64 = 0
+        var entryCount: UInt16 = 0
+
+        for entry in files {
+            let data = try Data(contentsOf: entry.fileURL, options: [.mappedIfSafe])
+            guard !data.isEmpty else { continue }
+            let nameBytes = Data(entry.filename.utf8)
+            guard nameBytes.count <= Int(UInt16.max),
+                  data.count <= Int(UInt32.max),
+                  currentOffset <= UInt64(UInt32.max) else {
+                throw LocalArchiveError.archiveTooLarge
+            }
+
+            let localOffset = UInt32(currentOffset)
+            let crc = computeCRC32(data)
+            let size = UInt32(data.count)
+
+            var header = Data()
+            appendUInt32LE(&header, 0x04034b50)
+            appendUInt16LE(&header, 20)
+            appendUInt16LE(&header, 0x0800)
+            appendUInt16LE(&header, 0)
+            appendUInt16LE(&header, 0)
+            appendUInt16LE(&header, 0)
+            appendUInt32LE(&header, crc)
+            appendUInt32LE(&header, size)
+            appendUInt32LE(&header, size)
+            appendUInt16LE(&header, UInt16(nameBytes.count))
+            appendUInt16LE(&header, 0)
+            header.append(nameBytes)
+
+            try outHandle.write(contentsOf: header)
+            try outHandle.write(contentsOf: data)
+            currentOffset += UInt64(header.count + data.count)
+
+            appendUInt32LE(&centralDirectory, 0x02014b50)
+            appendUInt16LE(&centralDirectory, 20)
+            appendUInt16LE(&centralDirectory, 20)
+            appendUInt16LE(&centralDirectory, 0x0800)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt32LE(&centralDirectory, crc)
+            appendUInt32LE(&centralDirectory, size)
+            appendUInt32LE(&centralDirectory, size)
+            appendUInt16LE(&centralDirectory, UInt16(nameBytes.count))
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt16LE(&centralDirectory, 0)
+            appendUInt32LE(&centralDirectory, 0)
+            appendUInt32LE(&centralDirectory, localOffset)
+            centralDirectory.append(nameBytes)
+
+            entryCount += 1
+        }
+
+        guard entryCount > 0 else { throw LocalArchiveError.noImagesFound }
+        guard currentOffset <= UInt64(UInt32.max),
+              centralDirectory.count <= Int(UInt32.max) else {
+            throw LocalArchiveError.archiveTooLarge
+        }
+
+        try outHandle.write(contentsOf: centralDirectory)
+        var eocd = Data()
+        appendUInt32LE(&eocd, 0x06054b50)
+        appendUInt16LE(&eocd, 0)
+        appendUInt16LE(&eocd, 0)
+        appendUInt16LE(&eocd, entryCount)
+        appendUInt16LE(&eocd, entryCount)
+        appendUInt32LE(&eocd, UInt32(centralDirectory.count))
+        appendUInt32LE(&eocd, UInt32(currentOffset))
+        appendUInt16LE(&eocd, 0)
+        try outHandle.write(contentsOf: eocd)
+        try outHandle.close()
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        try fm.moveItem(at: tempURL, to: destinationURL)
+    }
+
     // MARK: - Low-Level Helpers
 
-    private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
-        let bufferCapacity = max(expectedSize + 64, 65_536)
-        var output = Data(count: bufferCapacity)
+    private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int, maxOutputBytes: Int) throws -> Data {
+        let cap = min(max(expectedSize + 64, 65_536), maxOutputBytes)
+        var output = Data(count: cap)
         let decodedCount: Int = compressed.withUnsafeBytes { srcRaw in
             guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
             return output.withUnsafeMutableBytes { dstRaw in
                 guard let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
                 return compression_decode_buffer(
                     dstPtr,
-                    bufferCapacity,
+                    cap,
                     srcPtr,
                     compressed.count,
                     nil,
@@ -200,7 +425,7 @@ public enum LocalArchiveManager {
                 )
             }
         }
-        guard decodedCount > 0 else {
+        guard decodedCount > 0, decodedCount <= maxOutputBytes else {
             throw LocalArchiveError.decompressionFailed
         }
         output.count = decodedCount

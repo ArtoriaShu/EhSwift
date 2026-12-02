@@ -100,11 +100,28 @@ public actor EHPageCache {
 
     public func store(html: String, for urlString: String) {
         guard maxAgeSeconds > 0, !html.isEmpty else { return }
+        let sanitizedHTML = Self.stripSensitiveTokens(from: html)
         let key = cacheKey(for: urlString)
-        let entry = StoredEntry(url: urlString, html: html, fetchedAt: Date())
+        let entry = StoredEntry(url: urlString, html: sanitizedHTML, fetchedAt: Date())
         insertMemory(entry, key: key)
         writeEntryToDisk(entry, key: key)
         trimDiskIfNeeded()
+    }
+
+    /// Strips per-session API keys/UIDs before persisting HTML to disk so credentials cannot leak across sessions.
+    public static func stripSensitiveTokens(from html: String) -> String {
+        var output = html
+        let replacements: [(String, String)] = [
+            (#"(?i)\bvar\s+apikey\s*=\s*["'][^"']*["']"#, #"var apikey = """#),
+            (#"(?i)\bvar\s+apiuid\s*=\s*-?\d+"#, "var apiuid = -1"),
+            (#"(?i)(ipb_pass_hash|ipb_member_id|igneous|sk)=[^;\"'\s&<>]+"#, "$1=[REDACTED]")
+        ]
+        for (pattern, template) in replacements {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(output.startIndex..., in: output)
+            output = regex.stringByReplacingMatches(in: output, range: range, withTemplate: template)
+        }
+        return output
     }
 
     public func remove(urlString: String) {

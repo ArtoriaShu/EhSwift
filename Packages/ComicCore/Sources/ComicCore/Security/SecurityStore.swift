@@ -115,20 +115,37 @@ public actor InMemoryCredentialStore: CredentialStoreProtocol {
 // MARK: - Mandatory Log Redactor (Zero Secret Leakage)
 
 public enum LogRedactor {
-    // Order matters: match full Authorization Bearer/Basic headers BEFORE generic key=value keys
+    private static let secretKeys =
+        "ipb_pass_hash|ipb_member_id|igneous|apikey|api_key|apiuid|api_uid|passHash|memberID|sk|star|cf_clearance|password|passwd|token|secret|authorization|cookie"
+
+    // Order matters:
+    // 1. Structured JSON quoted key/value pairs (string or number)
+    // 2. Authorization Bearer/Basic headers
+    // 3. Full Cookie / Set-Cookie header lines
+    // 4. Generic key=value / key: value pairs (URL query, form data, logs)
+    // 5. Email addresses
     private static let patterns: [String] = [
-        "(?i)authorization\\s*[:=]\\s*(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+",
+        "(?i)(\"(?:" + secretKeys + ")\"\\s*:\\s*)(?:\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|\\d+)",
+        "(?i)(authorization\\s*[:=]\\s*)(?:Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+",
         "(?i)(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+",
-        "(?i)(ipb_pass_hash|ipb_member_id|igneous|sk|star|cf_clearance|password|passwd|token|secret|authorization|cookie)\\s*[:=]\\s*[^\\s;,&\"']+",
+        "(?i)((?:set-)?cookie\\s*:\\s*)[^\\r\\n]+",
+        "(?i)((?:" + secretKeys + ")\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s;,&\"'}\\]]+)",
         "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
     ]
 
     public static func redact(_ input: String) -> String {
         var sanitized = input
-        for pattern in patterns {
+        for (idx, pattern) in patterns.enumerated() {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
             let range = NSRange(sanitized.startIndex..., in: sanitized)
-            sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[REDACTED]")
+            switch idx {
+            case 0:
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "$1\"[REDACTED]\"")
+            case 1, 3, 4:
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "$1[REDACTED]")
+            default:
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[REDACTED]")
+            }
         }
         return sanitized
     }

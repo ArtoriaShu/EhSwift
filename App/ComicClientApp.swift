@@ -11,6 +11,8 @@ public struct ComicClientApp: App {
         WindowGroup {
             AdaptiveRootView(store: store)
                 .preferredColorScheme(preferredColorScheme)
+                .environment(\.locale, store.l10n.locale)
+                .environment(\.appL10n, store.l10n)
                 .task {
                     await store.bootstrap()
                 }

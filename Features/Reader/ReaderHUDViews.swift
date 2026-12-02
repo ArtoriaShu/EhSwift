@@ -142,7 +142,7 @@ struct ReaderQuickSettingsPopover: View {
                         }
                     )) {
                         ForEach(ReadingDirection.allCases) { direction in
-                            Text(direction.displayName).tag(direction)
+                            Text(l10n.readingDirectionTitle(direction)).tag(direction)
                         }
                     }
                     .pickerStyle(.inline)
@@ -169,7 +169,7 @@ struct ReaderQuickSettingsPopover: View {
                             )
                         ) {
                             ForEach(ReadingDirection.allCases) { direction in
-                                Text(direction.displayName).tag(direction)
+                                Text(l10n.readingDirectionTitle(direction)).tag(direction)
                             }
                         }
                     }
@@ -187,7 +187,7 @@ struct ReaderQuickSettingsPopover: View {
                         )
                     ) {
                         ForEach(ReaderPageFitMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
+                            Text(l10n.readerPageFitTitle(mode)).tag(mode)
                         }
                     }
 
@@ -202,7 +202,7 @@ struct ReaderQuickSettingsPopover: View {
                         )
                     ) {
                         ForEach(ReaderTapZonePreset.allCases) { preset in
-                            Text(preset.displayName).tag(preset)
+                            Text(l10n.readerTapZoneTitle(preset)).tag(preset)
                         }
                     }
 
@@ -249,7 +249,7 @@ struct ReaderQuickSettingsPopover: View {
                         )
                     ) {
                         ForEach(ReaderBackdrop.allCases) { backdrop in
-                            Text(backdrop.displayName).tag(backdrop)
+                            Text(l10n.readerBackdropTitle(backdrop)).tag(backdrop)
                         }
                     }
                 }
@@ -278,9 +278,10 @@ struct ReaderQuickSettingsPopover: View {
                         in: 2.0...10.0,
                         step: 1.0
                     ) {
+                        let secs = Int(max(2.0, min(store.settings.autoReadIntervalSeconds, 10.0)).rounded())
                         LabeledContent(
                             l10n.t(en: "Interval", zhHans: "翻页间隔", zhHant: "翻頁間隔", ja: "間隔"),
-                            value: "\(Int(max(2.0, min(store.settings.autoReadIntervalSeconds, 10.0)).rounded()))s"
+                            value: l10n.t(en: "\(secs)s", zhHans: "\(secs) 秒", zhHant: "\(secs) 秒", ja: "\(secs) 秒")
                         )
                     }
                 }
@@ -404,6 +405,7 @@ struct ReaderQuickSettingsPopover: View {
 // MARK: - Zoom-Lock Reset Pill
 
 struct ReaderZoomLockBadge: View {
+    @Environment(\.appL10n) private var l10n
     let zoomScale: CGFloat
     let onReset: () -> Void
 
@@ -413,7 +415,12 @@ struct ReaderZoomLockBadge: View {
             onReset()
         } label: {
             Label(
-                "\(String(format: "%.1fx", zoomScale)) · Pan Locked · Reset",
+                l10n.t(
+                    en: "\(String(format: "%.1fx", zoomScale)) · Pan Locked · Reset",
+                    zhHans: "\(String(format: "%.1fx", zoomScale)) · 缩放锁定 · 复位",
+                    zhHant: "\(String(format: "%.1fx", zoomScale)) · 縮放鎖定 · 重設",
+                    ja: "\(String(format: "%.1fx", zoomScale)) · 拡大固定 · リセット"
+                ),
                 systemImage: "arrow.down.right.and.arrow.up.left"
             )
             .font(.caption.monospacedDigit().weight(.semibold))
@@ -422,7 +429,14 @@ struct ReaderZoomLockBadge: View {
         }
         .buttonStyle(.plain)
         .comicGlassChrome(in: Capsule(), interactive: true)
-        .accessibilityLabel("Zoomed to \(String(format: "%.1f", zoomScale)) times. Tap to reset zoom.")
+        .accessibilityLabel(
+            l10n.t(
+                en: "Zoomed to \(String(format: "%.1f", zoomScale)) times. Tap to reset zoom.",
+                zhHans: "当前缩放 \(String(format: "%.1f", zoomScale)) 倍，轻点复位。",
+                zhHant: "目前縮放 \(String(format: "%.1f", zoomScale)) 倍，輕點重設。",
+                ja: "\(String(format: "%.1f", zoomScale)) 倍に拡大中。タップしてリセット。"
+            )
+        )
     }
 }
 
@@ -431,6 +445,7 @@ struct ReaderZoomLockBadge: View {
 struct ReaderBottomGlassBar: View {
     let gallery: GallerySummary
     let direction: ReadingDirection
+    let firstPageAloneInSpread: Bool
     let previewThumbnails: [Int: GalleryPreviewThumbnail]
     let showStatusHUD: Bool
     let isOfflineLocal: Bool
@@ -447,6 +462,7 @@ struct ReaderBottomGlassBar: View {
                 gallery: gallery,
                 isRTL: isRTL,
                 previewThumbnails: previewThumbnails,
+                l10n: l10n,
                 currentPageIndex: $currentPageIndex
             )
 
@@ -527,7 +543,19 @@ struct ReaderBottomGlassBar: View {
         } else {
             delta = isRTL ? -1 : 1
         }
-        let target = max(0, min(currentPageIndex + delta, max(0, gallery.pageCount - 1)))
+        let target: Int
+        if direction.isDualPage {
+            let slots = ReaderSlotBuilder.buildSlots(
+                pageCount: gallery.pageCount,
+                direction: direction,
+                firstPageAlone: firstPageAloneInSpread
+            )
+            let currentSlotIdx = ReaderSlotBuilder.slotIndex(containing: currentPageIndex, in: slots)
+            let nextSlotIdx = max(0, min(currentSlotIdx + delta, max(0, slots.count - 1)))
+            target = slots.indices.contains(nextSlotIdx) ? slots[nextSlotIdx].primaryPageIndex : currentPageIndex
+        } else {
+            target = max(0, min(currentPageIndex + delta, max(0, gallery.pageCount - 1)))
+        }
         if target != currentPageIndex {
             currentPageIndex = target
             ComicHaptics.selection()
@@ -580,6 +608,7 @@ private struct ReaderThumbnailJumpStrip: View {
     let gallery: GallerySummary
     let isRTL: Bool
     let previewThumbnails: [Int: GalleryPreviewThumbnail]
+    let l10n: L10n
     @Binding var currentPageIndex: Int
 
     private var orderedPages: [Int] {
@@ -613,19 +642,27 @@ private struct ReaderThumbnailJumpStrip: View {
                                 )
 
                                 Text("\(idx + 1)")
-                                    .font(.system(size: 10, weight: isSelected ? .bold : .medium).monospacedDigit())
+                                    .font(.caption2.monospacedDigit().weight(isSelected ? .bold : .medium))
                                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                             }
                         }
                         .buttonStyle(.plain)
                         .id(idx)
-                        .accessibilityLabel("Jump to page \(idx + 1)")
+                        .accessibilityLabel(
+                            l10n.t(
+                                en: "Jump to page \(idx + 1)",
+                                zhHans: "跳转到第 \(idx + 1) 页",
+                                zhHant: "跳轉到第 \(idx + 1) 頁",
+                                ja: "\(idx + 1) ページへ移動"
+                            )
+                        )
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(.horizontal, 2)
+                .padding(.vertical, 2)
             }
-            .frame(height: 56)
+            .fixedSize(horizontal: false, vertical: true)
             .onAppear {
                 proxy.scrollTo(currentPageIndex, anchor: .center)
             }

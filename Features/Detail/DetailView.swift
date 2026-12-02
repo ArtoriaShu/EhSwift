@@ -10,6 +10,7 @@ public struct DetailView: View {
     let heroNamespace: Namespace.ID
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var showInspectorSheet = false
     @State private var showAllCommentsSheet = false
@@ -20,6 +21,8 @@ public struct DetailView: View {
     @State private var showAllPreviewsSheet = false
     @State private var showCellularDownloadConfirm = false
     @State private var loadedPreviewBatches: Set<Int> = [0]
+    @State private var inflightPreviewBatches: Set<Int> = []
+    @State private var pushedVersionGallery: GallerySummary?
     @State private var showFavoriteNoteAlert = false
     @State private var favoriteNoteDraft = ""
     @State private var selectedFavoriteSlot = 0
@@ -36,6 +39,13 @@ public struct DetailView: View {
             return detail.summary
         }
         return gallery
+    }
+
+    private var previewBatchSize: Int {
+        if case .loaded(let detail) = store.detailByID[gallery.id] {
+            return max(1, detail.pagesPerPreviewBatch)
+        }
+        return 20
     }
 
     private var previewThumbnails: [Int: GalleryPreviewThumbnail] {
@@ -83,11 +93,11 @@ public struct DetailView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(error.localizedDescription)
+                        Text(store.l10n.serviceErrorMessage(error))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Retry") {
+                        Button(store.l10n.retry) {
                             Task { await store.loadDetail(for: gallery, forceRefresh: true) }
                         }
                         .font(.caption.weight(.semibold))
@@ -107,21 +117,21 @@ public struct DetailView: View {
             }
             .padding(16)
         }
-        .navigationTitle(gallery.category.displayName)
+        .navigationTitle(store.l10n.categoryTitle(gallery.category))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     showInspectorSheet = true
                 } label: {
-                    Label("Gallery Info", systemImage: "info.circle")
+                    Label(store.l10n.t(en: "Gallery Info", zhHans: "画廊信息", zhHant: "畫廊資訊", ja: "ギャラリー情報"), systemImage: "info.circle")
                 }
 
                 ShareLink(
                     item: "ios-comic-client://gallery/\(gallery.id)/\(gallery.token)",
                     subject: Text(gallery.title)
                 ) {
-                    Label("Share", systemImage: "square.and.arrow.up")
+                    Label(store.l10n.t(en: "Share", zhHans: "分享", zhHant: "分享", ja: "共有"), systemImage: "square.and.arrow.up")
                 }
 
                 Menu {
@@ -140,11 +150,20 @@ public struct DetailView: View {
                     Button(store.l10n.refresh, systemImage: "arrow.clockwise") {
                         Task { await store.loadDetail(for: gallery, forceRefresh: true) }
                     }
-                    Button("Block Uploader \"\(displayGallery.uploader)\"", systemImage: "hand.raised", role: .destructive) {
+                    Button(
+                        store.l10n.t(
+                            en: "Block Uploader \"\(displayGallery.uploader)\"",
+                            zhHans: "屏蔽上传者「\(displayGallery.uploader)」",
+                            zhHant: "封鎖上傳者「\(displayGallery.uploader)」",
+                            ja: "投稿者「\(displayGallery.uploader)」をブロック"
+                        ),
+                        systemImage: "hand.raised",
+                        role: .destructive
+                    ) {
                         Task { await store.addBlockRule(kind: .uploaderExact, pattern: displayGallery.uploader) }
                     }
                 } label: {
-                    Label("More Actions", systemImage: "ellipsis.circle")
+                    Label(store.l10n.t(en: "More Actions", zhHans: "更多操作", zhHant: "更多操作", ja: "その他"), systemImage: "ellipsis.circle")
                 }
             }
         }
@@ -155,7 +174,7 @@ public struct DetailView: View {
             }
         }
         .sheet(isPresented: $showInspectorSheet) {
-            GalleryInspectorSheet(gallery: displayGallery, mode: store.settings.serviceMode)
+            GalleryInspectorSheet(gallery: displayGallery, mode: store.settings.serviceMode, l10n: store.l10n)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showArchiveSheet) {
@@ -197,11 +216,15 @@ public struct DetailView: View {
                                 store.openReader(for: displayGallery, startPage: index)
                             }
                             .onAppear {
-                                let batchIndex = index / 20
-                                if batchIndex > 0 && !loadedPreviewBatches.contains(batchIndex) {
-                                    loadedPreviewBatches.insert(batchIndex)
+                                let batchIndex = index / previewBatchSize
+                                if batchIndex > 0 && !loadedPreviewBatches.contains(batchIndex) && !inflightPreviewBatches.contains(batchIndex) {
+                                    inflightPreviewBatches.insert(batchIndex)
                                     Task {
-                                        _ = await store.loadPreviewThumbnails(for: displayGallery, previewPage: batchIndex)
+                                        let loaded = await store.loadPreviewThumbnails(for: displayGallery, previewPage: batchIndex)
+                                        inflightPreviewBatches.remove(batchIndex)
+                                        if loaded[index] != nil || !loaded.isEmpty {
+                                            loadedPreviewBatches.insert(batchIndex)
+                                        }
                                     }
                                 }
                             }
@@ -218,27 +241,41 @@ public struct DetailView: View {
             }
             .presentationDetents([.large])
         }
+        .navigationDestination(item: $pushedVersionGallery) { target in
+            DetailView(store: store, gallery: target, heroNamespace: heroNamespace)
+                .toolbar(.hidden, for: .tabBar)
+        }
         .alert(
             store.l10n.t(en: "Cellular Network Warning", zhHans: "正在使用蜂窝网络", zhHant: "正在使用行動網路", ja: "モバイル通信の確認"),
             isPresented: $showCellularDownloadConfirm
         ) {
             Button(store.l10n.cancel, role: .cancel) {}
             Button(store.l10n.t(en: "Download Anyway", zhHans: "继续离线下载", zhHant: "繼續離線下載", ja: "このままダウンロード")) {
-                Task { await store.startOfflineDownload(gallery: displayGallery) }
+                Task { await store.startOfflineDownload(gallery: displayGallery, bypassCellularWarning: true) }
             }
         } message: {
             Text(store.l10n.t(en: "You are on cellular data. Starting an offline download may consume significant mobile data.", zhHans: "当前处于 4G/5G 蜂窝网络，下载整本画廊可能消耗较多流量，是否继续？", zhHant: "目前處於行動網路，下載整本畫廊可能消耗較多流量，是否繼續？", ja: "モバイルデータ通信中です。ダウンロードすると通信量を消費します。"))
         }
-        .alert("Favorite Note", isPresented: $showFavoriteNoteAlert) {
-            TextField("Optional note", text: $favoriteNoteDraft)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
+        .alert(
+            store.l10n.t(en: "Favorite Note", zhHans: "收藏备注", zhHant: "收藏備註", ja: "お気に入りメモ"),
+            isPresented: $showFavoriteNoteAlert
+        ) {
+            TextField(store.l10n.t(en: "Optional note", zhHans: "可选备注", zhHant: "選填備註", ja: "メモ（任意）"), text: $favoriteNoteDraft)
+            Button(store.l10n.cancel, role: .cancel) {}
+            Button(store.l10n.save) {
                 let slot = selectedFavoriteSlot
                 let note = favoriteNoteDraft
                 Task { await store.setFavorite(gallery: gallery, categoryIndex: slot, note: note) }
             }
         } message: {
-            Text("Save to \(store.favoriteCategoryName(for: selectedFavoriteSlot)) (stored locally in Mock Mode).")
+            Text(
+                store.l10n.t(
+                    en: "Save to \(store.favoriteCategoryName(for: selectedFavoriteSlot)) (stored locally).",
+                    zhHans: "保存到「\(store.favoriteCategoryName(for: selectedFavoriteSlot))」（本地收藏）。",
+                    zhHant: "儲存到「\(store.favoriteCategoryName(for: selectedFavoriteSlot))」（本機收藏）。",
+                    ja: "「\(store.favoriteCategoryName(for: selectedFavoriteSlot))」に保存します（ローカル）。"
+                )
+            )
         }
     }
 
@@ -291,7 +328,7 @@ public struct DetailView: View {
             .foregroundStyle(.tint)
 
             HStack(spacing: 10) {
-                Text(displayGallery.category.displayName)
+                Text(store.l10n.categoryTitle(displayGallery.category))
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -330,7 +367,7 @@ public struct DetailView: View {
     private var primaryActionStrip: some View {
         HStack(spacing: 10) {
             Button {
-                store.openReader(for: gallery)
+                store.openReader(for: displayGallery)
             } label: {
                 let label: String = if let p = currentProgress, p.currentPageIndex > 0 {
                     store.l10n.resumePage(p.currentPageIndex + 1)
@@ -398,7 +435,7 @@ public struct DetailView: View {
                     Button {
                         Task { _ = await store.setCloudFavorite(gallery: displayGallery, categoryIndex: cat.index) }
                     } label: {
-                        Label(cat.name, systemImage: "icloud.and.arrow.up")
+                        Label(store.l10n.favoriteCategoryDisplayName(cat), systemImage: "icloud.and.arrow.up")
                     }
                 }
                 Button(store.l10n.t(en: "Remove from Cloud", zhHans: "从云端移除收藏", zhHant: "從雲端移除收藏", ja: "クラウドから削除"), role: .destructive) {
@@ -409,7 +446,11 @@ public struct DetailView: View {
 
         Section(store.l10n.localScope) {
             if favoriteRecord != nil {
-                Button("Remove Local Favorite", systemImage: "heart.slash", role: .destructive) {
+                Button(
+                    store.l10n.t(en: "Remove Local Favorite", zhHans: "移除本地收藏", zhHant: "移除本機收藏", ja: "ローカルお気に入り解除"),
+                    systemImage: "heart.slash",
+                    role: .destructive
+                ) {
                     Task { await store.toggleFavorite(gallery: displayGallery) }
                 }
             }
@@ -417,10 +458,13 @@ public struct DetailView: View {
                 Button {
                     Task { await store.setFavorite(gallery: displayGallery, categoryIndex: cat.index) }
                 } label: {
-                    Label(cat.name, systemImage: favoriteRecord?.categoryIndex == cat.index ? "checkmark" : "heart")
+                    Label(store.l10n.favoriteCategoryDisplayName(cat), systemImage: favoriteRecord?.categoryIndex == cat.index ? "checkmark" : "heart")
                 }
             }
-            Button("Add with Note…", systemImage: "square.and.pencil") {
+            Button(
+                store.l10n.t(en: "Add with Note…", zhHans: "添加并填写备注…", zhHant: "加入並填寫備註…", ja: "メモ付きで追加…"),
+                systemImage: "square.and.pencil"
+            ) {
                 selectedFavoriteSlot = favoriteRecord?.categoryIndex ?? 0
                 favoriteNoteDraft = favoriteRecord?.note ?? ""
                 showFavoriteNoteAlert = true
@@ -434,7 +478,7 @@ public struct DetailView: View {
             switch task.status {
             case .completed:
                 Button {
-                    store.openReader(for: gallery)
+                    store.openReader(for: displayGallery)
                 } label: {
                     Image(systemName: "checkmark.circle.fill")
                         .frame(width: 24, height: 24)
@@ -541,9 +585,13 @@ public struct DetailView: View {
                     Task {
                         switch await store.openGalleryByInput("\(link.galleryID)/\(link.token)") {
                         case .success(let target):
-                            store.browseNavigationPath.append(target)
+                            if horizontalSizeClass == .regular {
+                                store.selectedGallery = target
+                            } else {
+                                pushedVersionGallery = target
+                            }
                         case .failure(let err):
-                            store.showToast(err.localizedDescription)
+                            store.showToast(store.l10n.serviceErrorMessage(err))
                         }
                     }
                 } label: {
@@ -615,7 +663,14 @@ public struct DetailView: View {
                                 }
                                 Button(store.l10n.t(en: "Copy Tag", zhHans: "复制标签", zhHant: "複製標籤", ja: "タグをコピー"), systemImage: "doc.on.doc") {
                                     UIPasteboard.general.string = tag.id
-                                    store.showToast("Copied \(tag.id)")
+                                    store.showToast(
+                                        store.l10n.t(
+                                            en: "Copied \(tag.id)",
+                                            zhHans: "已复制 \(tag.id)",
+                                            zhHant: "已複製 \(tag.id)",
+                                            ja: "\(tag.id) をコピーしました"
+                                        )
+                                    )
                                 }
                                 Button(store.l10n.t(en: "Block Tag Locally", zhHans: "本地屏蔽此标签", zhHant: "本地封鎖此標籤", ja: "このタグをブロック"), systemImage: "hand.raised", role: .destructive) {
                                     Task { await store.addBlockRule(kind: .tagExact, pattern: tag.id) }
@@ -643,9 +698,16 @@ public struct DetailView: View {
             }
 
             if visibleComments.isEmpty {
-                Text("No comments above score threshold (\(store.settings.commentScoreThreshold)).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text(
+                    store.l10n.t(
+                        en: "No comments above score threshold (\(store.settings.commentScoreThreshold)).",
+                        zhHans: "暂无高于评分阈值（\(store.settings.commentScoreThreshold)）的评论。",
+                        zhHant: "暫無高於評分門檻（\(store.settings.commentScoreThreshold)）的評論。",
+                        ja: "スコアしきい値（\(store.settings.commentScoreThreshold)）以上のコメントはありません。"
+                    )
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             } else {
                 VStack(spacing: 10) {
                     ForEach(visibleComments.prefix(2)) { comment in

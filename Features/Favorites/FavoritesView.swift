@@ -71,9 +71,15 @@ public struct FavoritesView: View {
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !q.isEmpty {
                 let matchTitle = record.gallery.title.localizedCaseInsensitiveContains(q)
+                let matchSubtitle = record.gallery.subtitle.localizedCaseInsensitiveContains(q)
+                let matchUploader = record.gallery.uploader.localizedCaseInsensitiveContains(q)
                 let matchNote = record.note.localizedCaseInsensitiveContains(q)
-                let matchTag = record.gallery.tags.contains { $0.name.localizedCaseInsensitiveContains(q) }
-                return matchTitle || matchNote || matchTag
+                let matchTag = record.gallery.tags.contains { tag in
+                    tag.name.localizedCaseInsensitiveContains(q)
+                        || tag.id.localizedCaseInsensitiveContains(q)
+                        || store.displayTag(tag).localizedCaseInsensitiveContains(q)
+                }
+                return matchTitle || matchSubtitle || matchUploader || matchNote || matchTag
             }
             return true
         }
@@ -107,7 +113,7 @@ public struct FavoritesView: View {
             return l10n.t(en: "All Favorites", zhHans: "全部收藏", zhHant: "全部收藏", ja: "すべてのお気に入り")
         }
         if let cat = activeCategories.first(where: { $0.index == index }) {
-            return cat.name
+            return l10n.favoriteCategoryDisplayName(cat)
         }
         return store.favoriteCategoryName(for: index)
     }
@@ -140,7 +146,7 @@ public struct FavoritesView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if isLiveMode {
-                Picker("Favorites Source", selection: $scope) {
+                Picker(l10n.t(en: "Favorites Source", zhHans: "收藏来源", zhHant: "收藏來源", ja: "お気に入りソース"), selection: $scope) {
                     Text(l10n.cloudScope).tag(FavoritesScope.cloud)
                     Text(l10n.localScope).tag(FavoritesScope.local)
                 }
@@ -190,13 +196,25 @@ public struct FavoritesView: View {
             }
         }
         .onChange(of: searchText) { _, newValue in
+            if !newValue.isEmpty && effectiveScope == .local && showsAlbumBookshelfRoot {
+                isInsideBookshelfFolder = true
+            }
             if newValue.isEmpty && effectiveScope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: "", reset: true) }
             }
         }
         .onChange(of: selectedCategoryIndex) { _, newSlot in
+            selectedIDs.removeAll()
+            isSelecting = false
             if effectiveScope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: newSlot, query: searchText, reset: true) }
+            }
+        }
+        .onChange(of: store.sessionStatus) { _, _ in
+            selectedIDs.removeAll()
+            isSelecting = false
+            if effectiveScope == .cloud && isSignedIn {
+                Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
             }
         }
         .onChange(of: scope) { _, newScope in
@@ -322,7 +340,7 @@ public struct FavoritesView: View {
                 .presentationCornerRadius(28)
         }
         .sheet(isPresented: $showWebSignIn) {
-            AccountWebSignInSheet(initialTargetHost: store.activeLiveHost) { memberID, passHash, igneous, chosenHost in
+            AccountWebSignInSheet(initialTargetHost: store.activeLiveHost, l10n: l10n) { memberID, passHash, igneous, chosenHost in
                 Task {
                     _ = await store.saveLiveEHSession(
                         memberID: memberID,
@@ -345,16 +363,27 @@ public struct FavoritesView: View {
             isPresented: $showMoveSheet
         ) {
             ForEach(activeCategories) { cat in
-                Button(cat.name) {
+                Button(l10n.favoriteCategoryDisplayName(cat)) {
                     let ids = selectedIDs
                     let isCloud = effectiveScope == .cloud
-                    selectedIDs.removeAll()
-                    isSelecting = false
+                    let activeCat = selectedCategoryIndex
+                    let activeQ = searchText
                     Task {
                         if isCloud {
-                            _ = await store.batchModifyCloudFavorites(ids: ids, action: "fav\(cat.index)")
-                            await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true)
+                            let err = await store.batchModifyCloudFavorites(
+                                ids: ids,
+                                action: "fav\(cat.index)",
+                                activeCategoryIndex: activeCat,
+                                activeQuery: activeQ
+                            )
+                            if err == nil {
+                                selectedIDs.removeAll()
+                                isSelecting = false
+                                await store.loadCloudFavorites(categoryIndex: activeCat, query: activeQ, reset: true)
+                            }
                         } else {
+                            selectedIDs.removeAll()
+                            isSelecting = false
                             await store.moveFavorites(ids: ids, toCategory: cat.index)
                         }
                     }
@@ -491,7 +520,7 @@ public struct FavoritesView: View {
                                         .fill(Color.favoriteSlotColor(cat.colorToken))
                                         .frame(width: 10, height: 10)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(cat.name)
+                                        Text(l10n.favoriteCategoryDisplayName(cat))
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
@@ -610,7 +639,10 @@ public struct FavoritesView: View {
         let sampleGalleries: [GallerySummary] = if effectiveScope == .local {
             allLocalFavoritesInMode.filter { $0.categoryIndex == cat.index }.prefix(4).map(\.gallery)
         } else {
-            (store.cloudFavoritesState.value ?? []).prefix(4).map { $0 }
+            (store.cloudFavoritesState.value ?? [])
+                .filter { $0.initialFavoriteCategory == cat.index }
+                .prefix(4)
+                .map { $0 }
         }
 
         return Button {
@@ -627,7 +659,7 @@ public struct FavoritesView: View {
                     Circle()
                         .fill(color)
                         .frame(width: 8, height: 8)
-                    Text(cat.name)
+                    Text(l10n.favoriteCategoryDisplayName(cat))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -753,7 +785,7 @@ public struct FavoritesView: View {
                 ContentUnavailableView {
                     Label(l10n.t(en: "Could Not Load Cloud Favorites", zhHans: "云端收藏加载失败", zhHant: "雲端收藏載入失敗", ja: "読み込みに失敗"), systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(error.localizedDescription)
+                    Text(l10n.serviceErrorMessage(error))
                 } actions: {
                     Button(l10n.retry) {
                         Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
@@ -1009,7 +1041,7 @@ public struct FavoritesView: View {
                         .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                         .foregroundStyle(.primary)
                     } else {
-                        Text(gallery.category.displayName)
+                        Text(l10n.categoryTitle(gallery.category))
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
@@ -1100,7 +1132,7 @@ public struct FavoritesView: View {
 
             Menu(l10n.t(en: "Move to Folder", zhHans: "移动到收藏夹", zhHant: "移動到收藏夾", ja: "フォルダーへ移動"), systemImage: "folder") {
                 ForEach(activeCategories) { cat in
-                    Button(cat.name) {
+                    Button(l10n.favoriteCategoryDisplayName(cat)) {
                         Task {
                             if isCloud {
                                 _ = await store.batchModifyCloudFavorites(ids: [gallery.id], action: "fav\(cat.index)")
@@ -1140,13 +1172,24 @@ public struct FavoritesView: View {
             Button(l10n.t(en: "Remove (\(selectedIDs.count))", zhHans: "移除 (\(selectedIDs.count))", zhHant: "移除 (\(selectedIDs.count))", ja: "削除 (\(selectedIDs.count))"), role: .destructive) {
                 let ids = selectedIDs
                 let isCloud = effectiveScope == .cloud
-                selectedIDs.removeAll()
-                isSelecting = false
+                let activeCat = selectedCategoryIndex
+                let activeQ = searchText
                 Task {
                     if isCloud {
-                        _ = await store.batchModifyCloudFavorites(ids: ids, action: "delete")
-                        await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true)
+                        let err = await store.batchModifyCloudFavorites(
+                            ids: ids,
+                            action: "delete",
+                            activeCategoryIndex: activeCat,
+                            activeQuery: activeQ
+                        )
+                        if err == nil {
+                            selectedIDs.removeAll()
+                            isSelecting = false
+                            await store.loadCloudFavorites(categoryIndex: activeCat, query: activeQ, reset: true)
+                        }
                     } else {
+                        selectedIDs.removeAll()
+                        isSelecting = false
                         await store.removeFavorites(ids: ids)
                     }
                 }

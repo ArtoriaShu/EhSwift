@@ -5,12 +5,14 @@ import Foundation
 public struct EHGalleryRef: Hashable, Sendable {
     public let gid: Int64
     public let token: String
+    public let host: String?
 
     public var idString: String { String(gid) }
 
-    public init(gid: Int64, token: String) {
+    public init(gid: Int64, token: String, host: String? = nil) {
         self.gid = gid
         self.token = token
+        self.host = host
     }
 }
 
@@ -18,17 +20,20 @@ public struct EHCatalogParseResult: Sendable, Equatable {
     public let refs: [EHGalleryRef]
     public let galleries: [GallerySummary]
     public let nextCursor: String?
+    public let nextPageURL: URL?
     public let totalCountEstimate: Int?
 
     public init(
         refs: [EHGalleryRef],
         galleries: [GallerySummary] = [],
         nextCursor: String?,
+        nextPageURL: URL? = nil,
         totalCountEstimate: Int?
     ) {
         self.refs = refs
         self.galleries = galleries
         self.nextCursor = nextCursor
+        self.nextPageURL = nextPageURL
         self.totalCountEstimate = totalCountEstimate
     }
 }
@@ -77,6 +82,9 @@ public struct EHDetailHTMLParseResult: Sendable, Equatable {
     public let apiUID: Int64?
     public let apiKey: String?
     public let coverURL: URL?
+    public let publishedAt: Date?
+    public let language: String?
+    public let hasValidDetailStructure: Bool
 
     public init(
         pageLinks: [Int: URL],
@@ -97,7 +105,10 @@ public struct EHDetailHTMLParseResult: Sendable, Equatable {
         versionLinks: [GalleryVersionLink] = [],
         apiUID: Int64? = nil,
         apiKey: String? = nil,
-        coverURL: URL? = nil
+        coverURL: URL? = nil,
+        publishedAt: Date? = nil,
+        language: String? = nil,
+        hasValidDetailStructure: Bool = true
     ) {
         self.pageLinks = pageLinks
         self.previewThumbnails = previewThumbnails
@@ -118,6 +129,9 @@ public struct EHDetailHTMLParseResult: Sendable, Equatable {
         self.apiUID = apiUID
         self.apiKey = apiKey
         self.coverURL = coverURL
+        self.publishedAt = publishedAt
+        self.language = language
+        self.hasValidDetailStructure = hasValidDetailStructure
     }
 }
 
@@ -146,6 +160,12 @@ public enum EHHTMLParser {
     // MARK: - Anti-Bot / Rate-Limit / Access-Control Detection (Never Bypass)
 
     public static func detectBlockedOrChallenge(html: String, statusCode: Int) -> ComicServiceError? {
+        if statusCode == 404 {
+            return .notFound("Gallery or resource not found (HTTP 404).")
+        }
+        if statusCode == 509 {
+            return .quotaExceeded
+        }
         if statusCode == 403 || statusCode == 503 {
             if html.localizedCaseInsensitiveContains("cloudflare") || html.contains("Just a moment") {
                 return .serviceBlocked(reason: "Server returned an anti-bot challenge (HTTP \(statusCode)). Automated bypass is disabled.")
@@ -160,6 +180,9 @@ public enum EHHTMLParser {
         }
         if html.contains("This page requires you to log on") {
             return .unauthorized
+        }
+        if html.contains("Gallery not found") || html.contains("This gallery has been removed or is unavailable") {
+            return .notFound("This gallery has been removed or is unavailable.")
         }
         if html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .unauthorized
@@ -232,12 +255,16 @@ public enum EHHTMLParser {
             }
         }
 
-        // Next cursor from id="dnext" (normal/search/favorites) OR numeric p=<n> table (toplist.php)
+        // Next cursor from id="dnext" OR id="unext" (normal/search/favorites/image-search) OR numeric p=<n> table (toplist.php)
         var nextCursor: String?
-        if let dnextRegex = try? NSRegularExpression(pattern: #"id="dnext"[^>]*href="([^"]+)""#),
+        var nextPageURL: URL?
+        if let dnextRegex = try? NSRegularExpression(pattern: #"id="(?:dnext|unext)"[^>]*href="([^"]+)""#),
            let match = dnextRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
            let hrefRange = Range(match.range(at: 1), in: html) {
             let decodedHref = decodeHTMLEntities(String(html[hrefRange]))
+            if let parsedURL = URL(string: decodedHref), parsedURL.scheme?.lowercased() == "https" {
+                nextPageURL = parsedURL
+            }
             if let comps = URLComponents(string: decodedHref),
                let nextVal = comps.queryItems?.first(where: { $0.name == "next" })?.value {
                 nextCursor = nextVal
@@ -254,11 +281,16 @@ public enum EHHTMLParser {
             }
         }
 
-        // Estimate total results if shown ("Found X results" / "Showing ...")
+        // Estimate total results if shown ("Found X results", "Found about X results", "Found 1 result", "Showing 1 - 25 of X")
         var totalEstimate: Int?
-        if let countRegex = try? NSRegularExpression(pattern: #"Found\s+([\d,]+)\s+results"#),
+        if let countRegex = try? NSRegularExpression(pattern: #"Found\s+(?:about\s+)?([\d,]+)\+?\s+results?"#, options: [.caseInsensitive]),
            let match = countRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
            let numRange = Range(match.range(at: 1), in: html) {
+            let digits = html[numRange].replacingOccurrences(of: ",", with: "")
+            totalEstimate = Int(digits)
+        } else if let showingRegex = try? NSRegularExpression(pattern: #"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)"#, options: [.caseInsensitive]),
+                  let match = showingRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let numRange = Range(match.range(at: 1), in: html) {
             let digits = html[numRange].replacingOccurrences(of: ",", with: "")
             totalEstimate = Int(digits)
         }
@@ -267,6 +299,7 @@ public enum EHHTMLParser {
             refs: refs,
             galleries: galleries,
             nextCursor: nextCursor,
+            nextPageURL: nextPageURL,
             totalCountEstimate: totalEstimate
         )
     }
@@ -333,10 +366,8 @@ public enum EHHTMLParser {
         // Require coverURL for a block to be considered fully hydrated without gdata fallback
         guard let validCoverURL = coverURL else { return nil }
 
-        // 3. Category (<div class="cn ct..."> or <div class="cs ct...">)
-        let rawCategory = firstCapture(in: block, pattern: #"<div[^>]*class="(?:cn|cs)\s+ct\d+"[^>]*>([^<]+)</div>"#)
-            .map { decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? "Misc"
-        let category = mapCategory(rawCategory)
+        // 3. Category (<div class="cn ct..."> or <div class="cs ct...">; note Western uses hex `cta`)
+        let category = parseBlockCategory(from: block)
 
         // 4. Rank (for Toplist rows: <p>#1</p>)
         var rankPosition: Int? = isToplist ? fallbackRank : nil
@@ -531,71 +562,76 @@ public enum EHHTMLParser {
             archiverURL = URL(string: decoded)
         }
 
-        // Parse visible comments with real author, posted date, score, and body
+        // Parse ALL visible comments structurally by splitting on `<div class="c1">` so nested tags in bodies never truncate
         var comments: [GalleryComment] = []
-        let commentBlockPattern = #"(?s)<div class="c1">(.*?)<div class="c6" id="comment_(\d+)"[^>]*>(.*?)</div>"#
-        if let regex = try? NSRegularExpression(pattern: commentBlockPattern) {
-            let range = NSRange(html.startIndex..., in: html)
-            let matches = regex.matches(in: html, range: range)
-            for (idx, match) in matches.prefix(100).enumerated() {
-                guard let headerRange = Range(match.range(at: 1), in: html),
-                      let idRange = Range(match.range(at: 2), in: html),
-                      let bodyRange = Range(match.range(at: 3), in: html) else { continue }
-                let headerHTML = String(html[headerRange])
-                let commentID = String(html[idRange])
-                let plainBody = stripHTMLTags(String(html[bodyRange]))
-                guard !plainBody.isEmpty else { continue }
+        let c1Blocks = splitBlocks(html: html, separator: "<div class=\"c1\"")
+        for (idx, block) in c1Blocks.enumerated() {
+            guard let idRegex = try? NSRegularExpression(pattern: #"<div[^>]*class="c6"[^>]*id="comment_(\d+)"[^>]*>"#),
+                  let idMatch = idRegex.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)),
+                  let idRange = Range(idMatch.range(at: 1), in: block),
+                  let openEnd = Range(idMatch.range(at: 0), in: block)?.upperBound else { continue }
+            let headerHTML = String(block[..<openEnd])
+            let commentID = String(block[idRange])
 
-                var author = "Reader #\(idx + 1)"
-                if let authorRegex = try? NSRegularExpression(pattern: #"by\s*&nbsp;\s*<a[^>]*>([^<]+)</a>|by\s+<a[^>]*>([^<]+)</a>"#),
-                   let aMatch = authorRegex.firstMatch(in: headerHTML, range: NSRange(headerHTML.startIndex..., in: headerHTML)) {
-                    let g1 = Range(aMatch.range(at: 1), in: headerHTML).map { String(headerHTML[$0]) }
-                    let g2 = Range(aMatch.range(at: 2), in: headerHTML).map { String(headerHTML[$0]) }
-                    if let name = (g1 ?? g2)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                        author = decodeHTMLEntities(name)
-                    }
-                }
-
-                var score = 0
-                if let scoreRegex = try? NSRegularExpression(pattern: #"id="comment_score_\#(commentID)"[^>]*>([^<]+)<"#),
-                   let sMatch = scoreRegex.firstMatch(in: headerHTML, range: NSRange(headerHTML.startIndex..., in: headerHTML)),
-                   let sRange = Range(sMatch.range(at: 1), in: headerHTML) {
-                    score = Int(headerHTML[sRange].replacingOccurrences(of: "+", with: "").trimmingCharacters(in: .whitespaces)) ?? 0
-                }
-
-                var postedAt = Date()
-                if let dateRegex = try? NSRegularExpression(pattern: #"Posted on\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4},\s+\d{2}:\d{2})"#),
-                   let dMatch = dateRegex.firstMatch(in: headerHTML, range: NSRange(headerHTML.startIndex..., in: headerHTML)),
-                   let dRange = Range(dMatch.range(at: 1), in: headerHTML) {
-                    let df = DateFormatter()
-                    df.locale = Locale(identifier: "en_US_POSIX")
-                    df.timeZone = TimeZone(secondsFromGMT: 0)
-                    df.dateFormat = "dd MMMM yyyy, HH:mm"
-                    if let parsedDate = df.date(from: String(headerHTML[dRange])) {
-                        postedAt = parsedDate
-                    }
-                }
-
-                let isEditable = headerHTML.contains("edit_comment(\(commentID))")
-                var voteState = 0
-                if headerHTML.contains("id=\"comment_vote_up_\(commentID)\"") && headerHTML.contains("color:blue") {
-                    voteState = 1
-                } else if headerHTML.contains("id=\"comment_vote_down_\(commentID)\"") && headerHTML.contains("color:blue") {
-                    voteState = -1
-                }
-
-                comments.append(
-                    GalleryComment(
-                        id: commentID,
-                        author: author,
-                        postedAt: postedAt,
-                        score: score,
-                        body: plainBody,
-                        isEditable: isEditable,
-                        voteState: voteState
-                    )
-                )
+            // Extract body up to the comment footer (.c7 / .c8) or closing container before next comment
+            let tail = String(block[openEnd...])
+            let bodyEnd: String.Index
+            if let footerRange = tail.range(of: #"<div\s+class="c[78]""#, options: .regularExpression) {
+                bodyEnd = footerRange.lowerBound
+            } else if let lastClose = tail.range(of: "</div>", options: .backwards) {
+                bodyEnd = lastClose.lowerBound
+            } else {
+                bodyEnd = tail.endIndex
             }
+            let plainBody = stripHTMLTags(String(tail[..<bodyEnd]))
+            guard !plainBody.isEmpty else { continue }
+
+            var author = "Reader #\(idx + 1)"
+            if let authorMatch = firstCapture(in: headerHTML, pattern: #"by(?::|\s|&nbsp;)*<a[^>]*>([^<]+)</a>"#) {
+                let clean = decodeHTMLEntities(authorMatch).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { author = clean }
+            }
+
+            var score = 0
+            if let scoreStr = firstCapture(in: headerHTML, pattern: #"id="comment_score_\#(commentID)"[^>]*>([^<]+)<"#) {
+                score = Int(scoreStr.replacingOccurrences(of: "+", with: "").trimmingCharacters(in: .whitespaces)) ?? 0
+            }
+
+            var postedAt = Date()
+            if let dateStr = firstCapture(in: headerHTML, pattern: #"Posted on\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4},\s+\d{2}:\d{2})"#) {
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.timeZone = TimeZone(secondsFromGMT: 0)
+                df.dateFormat = "dd MMMM yyyy, HH:mm"
+                if let parsedDate = df.date(from: dateStr) {
+                    postedAt = parsedDate
+                }
+            }
+
+            let isEditable = headerHTML.contains("edit_comment(\(commentID))")
+                || headerHTML.localizedCaseInsensitiveContains(">Edit</a>")
+
+            // Check vote indicator strictly on each specific vote anchor tag
+            var voteState = 0
+            if let upTag = firstCapture(in: headerHTML, pattern: #"(<a[^>]*id="comment_vote_up_\#(commentID)"[^>]*>)"#),
+               upTag.localizedCaseInsensitiveContains("color:blue") {
+                voteState = 1
+            } else if let downTag = firstCapture(in: headerHTML, pattern: #"(<a[^>]*id="comment_vote_down_\#(commentID)"[^>]*>)"#),
+                      downTag.localizedCaseInsensitiveContains("color:blue") {
+                voteState = -1
+            }
+
+            comments.append(
+                GalleryComment(
+                    id: commentID,
+                    author: author,
+                    postedAt: postedAt,
+                    score: score,
+                    body: plainBody,
+                    isEditable: isEditable,
+                    voteState: voteState
+                )
+            )
         }
 
         // Fallback if comment layout omits .c1 wrapper
@@ -603,7 +639,7 @@ public enum EHHTMLParser {
             let commentPattern = #"(?s)id="comment_(\d+)"[^>]*>(.*?)</div>"#
             if let regex = try? NSRegularExpression(pattern: commentPattern) {
                 let range = NSRange(html.startIndex..., in: html)
-                for (idx, match) in regex.matches(in: html, range: range).prefix(30).enumerated() {
+                for (idx, match) in regex.matches(in: html, range: range).enumerated() {
                     guard let idRange = Range(match.range(at: 1), in: html),
                           let bodyRange = Range(match.range(at: 2), in: html) else { continue }
                     let commentID = String(html[idRange])
@@ -725,12 +761,22 @@ public enum EHHTMLParser {
             .map { mapCategory(decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines)) }
         let uploader = firstCapture(in: html, pattern: #"<div id="gdn"[^>]*>.*?<a[^>]*>([^<]+)</a>"#)
             .map { decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-        let pageCount = firstCapture(in: html, pattern: #"Length:</td>\s*<td class="gdt2">(\d+)\s+pages?"#)
-            .flatMap { Int($0) }
+        let pageCount = firstCapture(in: html, pattern: #"Length:</td>\s*<td class="gdt2">([\d,]+)\s+pages?"#)
+            .flatMap { Int($0.replacingOccurrences(of: ",", with: "")) }
+        var publishedAt: Date?
+        if let postedStr = firstCapture(in: html, pattern: #"Posted:</td>\s*<td class="gdt2">(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})"#) {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone(secondsFromGMT: 0)
+            df.dateFormat = "yyyy-MM-dd HH:mm"
+            publishedAt = df.date(from: postedStr)
+        }
+        let detailLanguage = firstCapture(in: html, pattern: #"Language:</td>\s*<td class="gdt2">\s*([A-Za-z]+)"#)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let rating = firstCapture(in: html, pattern: #"id="rating_label"[^>]*>Average:\s*([\d.]+)"#)
             .flatMap { Double($0) }
-        let ratingCount = firstCapture(in: html, pattern: #"id="rating_count"[^>]*>(\d+)<"#)
-            .flatMap { Int($0) }
+        let ratingCount = firstCapture(in: html, pattern: #"id="rating_count"[^>]*>([\d,]+)<"#)
+            .flatMap { Int($0.replacingOccurrences(of: ",", with: "")) }
 
         var fileSizeBytes: Int64?
         if let sizeRegex = try? NSRegularExpression(pattern: #"File Size:</td>\s*<td class="gdt2">([\d.]+)\s*(B|KB|KiB|MB|MiB|GB|GiB)"#),
@@ -764,6 +810,12 @@ public enum EHHTMLParser {
             }
         }
 
+        let hasValidStructure = (title?.isEmpty == false)
+            || !pageLinks.isEmpty
+            || html.contains("id=\"gd1\"")
+            || html.contains("id=\"gdd\"")
+            || !comments.isEmpty
+
         return EHDetailHTMLParseResult(
             pageLinks: pageLinks,
             previewThumbnails: previewThumbnails,
@@ -783,41 +835,84 @@ public enum EHHTMLParser {
             versionLinks: versionLinks,
             apiUID: apiUID,
             apiKey: apiKey,
-            coverURL: coverURL
+            coverURL: coverURL,
+            publishedAt: publishedAt,
+            language: detailLanguage,
+            hasValidDetailStructure: hasValidStructure
         )
     }
 
     // MARK: - Archive Options Parsing (archiver.php — Read-Only Cost Inspection)
 
+    public enum EHArchivePostResult: Sendable, Equatable {
+        case ready(URL)
+        case preparing(URL?)
+        case rejected(String)
+    }
+
     public static func parseArchiveInfo(html: String, galleryID: String, archiverURL: URL?) -> GalleryArchiveInfo {
         var options: [ArchiveOption] = []
+        var seenResolutions: Set<ArchiveResolution> = []
 
-        // Parse Original and Resample archive cost & size blocks cleanly
-        let blockPattern = #"(?s)<strong>(Free!|[\d,]+\s*(?:GP|Credits))</strong>.*?<strong>([\d.]+\s*(?:KB|MB|GB|B))</strong>.*?name="dltype"\s+value="(org|res)""#
-        if let regex = try? NSRegularExpression(pattern: blockPattern) {
-            for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-                guard let costRange = Range(match.range(at: 1), in: html),
-                      let sizeRange = Range(match.range(at: 2), in: html),
-                      let typeRange = Range(match.range(at: 3), in: html),
-                      let res = ArchiveResolution(rawValue: String(html[typeRange])) else { continue }
-                let cost = String(html[costRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let size = String(html[sizeRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Parse each resolution form/container independently so Original & Resample never cross-match
+        let resolutions: [ArchiveResolution] = [.original, .resample]
+        for res in resolutions {
+            let inputPattern = #"name="dltype"\s+value="\#(res.rawValue)""#
+            guard let inputRegex = try? NSRegularExpression(pattern: inputPattern, options: [.caseInsensitive]),
+                  let inputMatch = inputRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let inputRange = Range(inputMatch.range(at: 0), in: html) else {
+                continue
+            }
+
+            // Look inside a bounded local window around the resolution's dltype input (preceding ~600 chars to following ~400 chars)
+            let windowStart = html.index(inputRange.lowerBound, offsetBy: -600, limitedBy: html.startIndex) ?? html.startIndex
+            let windowEnd = html.index(inputRange.upperBound, offsetBy: 400, limitedBy: html.endIndex) ?? html.endIndex
+            let segment = String(html[windowStart..<windowEnd])
+
+            // Trim segment to the nearest enclosing section for this resolution (avoiding bleed from the other dltype)
+            let otherRes = res == .original ? "res" : "org"
+            var scoped = segment
+            if let otherRange = scoped.range(of: "value=\"\(otherRes)\"") {
+                if otherRange.lowerBound < scoped.range(of: "value=\"\(res.rawValue)\"")?.lowerBound ?? scoped.endIndex {
+                    scoped = String(scoped[otherRange.upperBound...])
+                } else {
+                    scoped = String(scoped[..<otherRange.lowerBound])
+                }
+            }
+
+            let cost = firstCapture(in: scoped, pattern: #"<strong>(Free!|[\d,]+\s*(?:GP|Credits))</strong>"#)
+                ?? firstCapture(in: scoped, pattern: #"(Free!|[\d,]+\s*(?:GP|Credits))"#)
+            let size = firstCapture(in: scoped, pattern: #"<strong>([\d.]+\s*(?:KiB|MiB|GiB|KB|MB|GB|B))</strong>"#)
+                ?? firstCapture(in: scoped, pattern: #"([\d.]+\s*(?:KiB|MiB|GiB|KB|MB|GB|B))"#)
+
+            if let cost, let size, seenResolutions.insert(res).inserted {
+                let cleanCost = cost.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanSize = size.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = res == .original ? "Original Archive" : "Resample Archive"
                 options.append(
                     ArchiveOption(
                         resolution: res,
                         title: title,
-                        costDescription: cost,
-                        fileSizeDescription: size,
-                        isFree: cost.localizedCaseInsensitiveContains("free")
+                        costDescription: cleanCost,
+                        fileSizeDescription: cleanSize,
+                        isFree: cleanCost.localizedCaseInsensitiveContains("free")
                     )
                 )
             }
         }
 
+        // Preserve document order (or stable Original -> Resample if fixture had Resample first)
+        if options.count == 2 {
+            let resPos = html.range(of: #"value="res""#)?.lowerBound
+            let orgPos = html.range(of: #"value="org""#)?.lowerBound
+            if let r = resPos, let o = orgPos, r < o {
+                options.sort { $0.resolution == .resample && $1.resolution == .original }
+            }
+        }
+
         var currentGP: String?
         var currentCredits: String?
-        if let fundsRegex = try? NSRegularExpression(pattern: #"([\d,]+)\s+GP\s*.*?([\d,]+)\s+Credits"#),
+        if let fundsRegex = try? NSRegularExpression(pattern: #"([\d,]+)\s+GP\b[^<]*?([\d,]+)\s+Credits"#),
            let match = fundsRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
            let gpRange = Range(match.range(at: 1), in: html),
            let crRange = Range(match.range(at: 2), in: html) {
@@ -834,11 +929,52 @@ public enum EHHTMLParser {
         )
     }
 
-    public static func parseArchiveDownloadRedirectURL(html: String) -> URL? {
-        if let regex = try? NSRegularExpression(pattern: #"href="(https://[^"]+/archive/[^"]+)""#),
-           let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           let range = Range(match.range(at: 1), in: html) {
-            return URL(string: decodeHTMLEntities(String(html[range])))
+    public static func parseArchivePostResponse(html: String, baseURL: URL? = nil) -> EHArchivePostResult {
+        if html.localizedCaseInsensitiveContains("You do not have enough funds")
+            || html.localizedCaseInsensitiveContains("Insufficient funds") {
+            return .rejected("You do not have enough GP/Credits to download this archive.")
+        }
+        if html.localizedCaseInsensitiveContains("You must have a H@H client") {
+            return .rejected("A H@H client is required for that archive option.")
+        }
+        if html.localizedCaseInsensitiveContains("invalid") && html.localizedCaseInsensitiveContains("archive") {
+            return .rejected("Archive request was rejected by the server.")
+        }
+
+        // 1. Primary reference pattern: <p id="continue"><a href="..."> (matches EhViewer & JHenTai)
+        if let href = firstCapture(in: html, pattern: #"(?is)id="continue"[^>]*>.*?href="([^"]+)""#)
+            ?? firstCapture(in: html, pattern: #"(?is)href="(https://[^"]+/archive/[^"]+)""#) {
+            let decoded = decodeHTMLEntities(href).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let resolved = resolveArchiveContinuationURL(decoded, baseURL: baseURL) {
+                return .ready(resolved)
+            }
+        }
+
+        if html.localizedCaseInsensitiveContains("preparing") || html.localizedCaseInsensitiveContains("please wait") {
+            return .preparing(nil)
+        }
+        return .rejected("Archive link was not returned by the server.")
+    }
+
+    private static func resolveArchiveContinuationURL(_ raw: String, baseURL: URL?) -> URL? {
+        guard let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL,
+              url.scheme?.lowercased() == "https" else {
+            return nil
+        }
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        var items = comps.queryItems ?? []
+        if !items.contains(where: { $0.name == "start" }) {
+            items.append(URLQueryItem(name: "start", value: "1"))
+            comps.queryItems = items
+        }
+        return comps.url ?? url
+    }
+
+    public static func parseArchiveDownloadRedirectURL(html: String, baseURL: URL? = nil) -> URL? {
+        if case .ready(let url) = parseArchivePostResponse(html: html, baseURL: baseURL) {
+            return url
         }
         return nil
     }
@@ -846,33 +982,86 @@ public enum EHHTMLParser {
     // MARK: - Image Viewing Limits & Funds Parsing (home.php — Read-Only)
 
     public static func parseImageLimits(html: String) -> ImageLimitsInfo? {
-        let pattern = #"You are currently at\s*<strong>([\d,]+)</strong>\s*towards a limit of\s*<strong>([\d,]+)</strong>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-              let usedRange = Range(match.range(at: 1), in: html),
-              let maxRange = Range(match.range(at: 2), in: html),
-              let used = Int(html[usedRange].replacingOccurrences(of: ",", with: "")),
-              let limit = Int(html[maxRange].replacingOccurrences(of: ",", with: "")) else {
-            return nil
+        let patterns = [
+            #"You are currently at\s*<strong>([\d,]+)</strong>\s*towards a limit of\s*<strong>([\d,]+)</strong>"#,
+            #"<strong>([\d,]+)</strong>\s*towards a limit of\s*<strong>([\d,]+)</strong>"#,
+            #"Image Limits.*?<strong>([\d,]+)</strong>\s*/\s*<strong>([\d,]+)</strong>"#
+        ]
+        var parsedUsed: Int?
+        var parsedLimit: Int?
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+               let usedRange = Range(match.range(at: 1), in: html),
+               let maxRange = Range(match.range(at: 2), in: html),
+               let used = Int(html[usedRange].replacingOccurrences(of: ",", with: "")),
+               let limit = Int(html[maxRange].replacingOccurrences(of: ",", with: "")) {
+                parsedUsed = used
+                parsedLimit = limit
+                break
+            }
+        }
+        guard let used = parsedUsed, let limit = parsedLimit else { return nil }
+
+        var resetCost = -1
+        if let costStr = firstCapture(in: html, pattern: #"Reset Cost:\s*<strong>([\d,]+)</strong>\s*GP"#)
+            ?? firstCapture(in: html, pattern: #"Reset Cost:\s*([\d,]+)\s*GP"#),
+           let parsedCost = Int(costStr.replacingOccurrences(of: ",", with: "")) {
+            resetCost = parsedCost
         }
 
-        var resetCost = 0
-        if let costRegex = try? NSRegularExpression(pattern: #"Reset Cost:\s*<strong>([\d,]+)</strong>\s*GP"#),
-           let cMatch = costRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           let cRange = Range(cMatch.range(at: 1), in: html) {
-            resetCost = Int(html[cRange].replacingOccurrences(of: ",", with: "")) ?? 0
+        // Parse funds strictly from Credits/GP funds block (avoid confusing Reset Cost GP with user's GP balance)
+        var currentGP: String?
+        var currentCredits: String?
+        if let fundsRegex = try? NSRegularExpression(pattern: #"([\d,]+)\s*Credits\s*.*?([\d,]+)\s*GP"#, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+           let match = fundsRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+           let crRange = Range(match.range(at: 1), in: html),
+           let gpRange = Range(match.range(at: 2), in: html) {
+            currentCredits = "\(html[crRange]) Credits"
+            currentGP = "\(html[gpRange]) GP"
+        } else if let fundsRegex = try? NSRegularExpression(pattern: #"Current Funds[^<]*?([\d,]+)\s*GP[^<]*?([\d,]+)\s*Credits"#, options: [.caseInsensitive]),
+                  let match = fundsRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let gpRange = Range(match.range(at: 1), in: html),
+                  let crRange = Range(match.range(at: 2), in: html) {
+            currentGP = "\(html[gpRange]) GP"
+            currentCredits = "\(html[crRange]) Credits"
+        } else {
+            currentCredits = firstCapture(in: html, pattern: #"([\d,]+)\s*Credits"#).map { "\($0) Credits" }
+            if let gpBalance = firstCapture(in: html, pattern: #"([\d,]+)\s*GP\s*\["#) {
+                currentGP = "\(gpBalance) GP"
+            }
         }
-
-        let currentGP = firstCapture(in: html, pattern: #"([\d,]+)\s*GP"#).map { "\($0) GP" }
-        let currentCredits = firstCapture(in: html, pattern: #"([\d,]+)\s*Credits"#).map { "\($0) Credits" }
 
         return ImageLimitsInfo(
             currentUsage: used,
             maxLimit: limit,
-            resetCostGP: resetCost,
+            resetCostGP: max(0, resetCost),
             currentGP: currentGP,
             currentCredits: currentCredits
         )
+    }
+
+    /// Detects explicit server-side rejection banner (`<p class="br">...</p>`) in POST responses (comments, MyTags, limits).
+    public static func extractServerRejectionMessage(from html: String) -> String? {
+        if let br = firstCapture(in: html, pattern: #"(?is)<p[^>]*class="br"[^>]*>(.*?)</p>"#).map(stripHTMLTags),
+           !br.isEmpty {
+            return br
+        }
+        let knownErrors = [
+            "Your comment is too short",
+            "Please wait before posting",
+            "You cannot post comments",
+            "You do not have enough GP",
+            "Insufficient GP",
+            "is not a valid tag",
+            "Cannot add tag"
+        ]
+        for needle in knownErrors {
+            if html.localizedCaseInsensitiveContains(needle) {
+                return needle
+            }
+        }
+        return nil
     }
 
     // MARK: - Single Page Image URL + nl Reload Key + Original Image Parsing (/s/<ptoken>/<gid>-<page>)
@@ -881,7 +1070,7 @@ public enum EHHTMLParser {
         try parseSinglePageInfo(html: html).imageURL
     }
 
-    public static func parseSinglePageInfo(html: String) throws -> EHSinglePageParseResult {
+    public static func parseSinglePageInfo(html: String, pageURL: URL? = nil) throws -> EHSinglePageParseResult {
         if html.localizedCaseInsensitiveContains("exceeded your image viewing limits")
             || html.localizedCaseInsensitiveContains("temporarily reached the limit for how many images") {
             throw ComicServiceError.quotaExceeded
@@ -902,8 +1091,14 @@ public enum EHHTMLParser {
         }
 
         let reloadKey = firstCapture(in: html, pattern: #"return\s+nl\('([^']+)'\)"#)
-        let originalURL = firstCapture(in: html, pattern: #"href="(https://(?:e-hentai|exhentai)\.org/fullimg\.php[^"]+)""#)
-            .flatMap { URL(string: decodeHTMLEntities($0)) }
+        // Support both absolute and relative `fullimg.php` links resolved against the show page URL
+        let rawOriginalHref = firstCapture(in: html, pattern: #"href="((?:https://(?:e-hentai|exhentai)\.org)?/?fullimg\.php[^"]+)""#)
+        let originalURL: URL? = rawOriginalHref.flatMap { raw in
+            let decoded = decodeHTMLEntities(raw)
+            let resolved = URL(string: decoded, relativeTo: pageURL)?.absoluteURL
+            guard let resolved, resolved.scheme?.lowercased() == "https" else { return nil }
+            return resolved
+        }
 
         return EHSinglePageParseResult(imageURL: url, reloadKey: reloadKey, originalImageURL: originalURL)
     }
@@ -918,20 +1113,27 @@ public enum EHHTMLParser {
         for (idx, match) in formRegex.matches(in: html, range: NSRange(html.startIndex..., in: html)).enumerated() {
             guard let tableRange = Range(match.range(at: 1), in: html) else { continue }
             let block = String(html[tableRange])
-            guard let name = firstCapture(in: block, pattern: #"<a[^>]*>([^<]+)</a>"#)
-                .map({ decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
-                  !name.isEmpty else { continue }
 
-            let posted = firstCapture(in: block, pattern: #"Posted:</span>\s*([^<]+)"#)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let size = firstCapture(in: block, pattern: #"Size:</span>\s*([^<]+)"#)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "—"
-            let seeds = firstCapture(in: block, pattern: #"Seeds:</span>\s*(\d+)"#).flatMap(Int.init) ?? 0
-            let peers = firstCapture(in: block, pattern: #"Peers:</span>\s*(\d+)"#).flatMap(Int.init) ?? 0
-            let downloads = firstCapture(in: block, pattern: #"Downloads:</span>\s*(\d+)"#).flatMap(Int.init) ?? 0
-            let uploader = firstCapture(in: block, pattern: #"Uploader:</span>\s*([^<]+)"#)
-                .map { decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? "unknown"
-
+            // Prefer the actual torrent download anchor over unrelated links (e.g. uploader)
             let torrentURLStr = firstCapture(in: block, pattern: #"href="(https://[^"]+\.torrent)""#)
                 ?? firstCapture(in: block, pattern: #"onclick="document\.location='(https://[^']+\.torrent)'""#)
+            let torrentAnchorTitle = firstCapture(in: block, pattern: #"<a[^>]*href="https://[^"]+\.torrent"[^>]*>([^<]+)</a>"#)
+                ?? firstCapture(in: block, pattern: #"<a[^>]*onclick="[^"]*\.torrent[^"]*"[^>]*>([^<]+)</a>"#)
+                ?? firstCapture(in: block, pattern: #"<a[^>]*>([^<]+)</a>"#)
+            guard let name = torrentAnchorTitle.map({ decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
+                  !name.isEmpty else { continue }
+
+            let posted = firstCapture(in: block, pattern: #"Posted:(?:</span>)?\s*([^<]+)"#)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let size = firstCapture(in: block, pattern: #"Size:(?:</span>)?\s*([^<]+)"#)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "—"
+            let seeds = firstCapture(in: block, pattern: #"Seeds:(?:</span>)?\s*([\d,]+)"#)
+                .flatMap { Int($0.replacingOccurrences(of: ",", with: "")) } ?? 0
+            let peers = firstCapture(in: block, pattern: #"Peers:(?:</span>)?\s*([\d,]+)"#)
+                .flatMap { Int($0.replacingOccurrences(of: ",", with: "")) } ?? 0
+            let downloads = firstCapture(in: block, pattern: #"Downloads:(?:</span>)?\s*([\d,]+)"#)
+                .flatMap { Int($0.replacingOccurrences(of: ",", with: "")) } ?? 0
+            let uploader = firstCapture(in: block, pattern: #"Uploader:(?:</span>)?\s*(?:<a[^>]*>)?([^<]+)"#)
+                .map { decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? "unknown"
+
             let torrentURL = torrentURLStr.flatMap { URL(string: decodeHTMLEntities($0)) }
             let hash = torrentURLStr.flatMap { firstCapture(in: $0, pattern: #"/([0-9a-fA-F]{40})\.torrent"#) }
             let magnet = hash.map { "magnet:?xt=urn:btih:\($0)" }
@@ -954,13 +1156,19 @@ public enum EHHTMLParser {
         return results
     }
 
-    // MARK: - Gallery Stats Parsing (gallerypopups.php?act=stats)
+    // MARK: - Gallery Stats Parsing (stats.php)
 
     public static func parseGalleryStats(html: String) -> GalleryStatsInfo {
         let rankAll = firstCapture(in: html, pattern: #"All-Time:.*?#(\d+)"#).map { "#\($0)" }
         let rankYear = firstCapture(in: html, pattern: #"Past Year:.*?#(\d+)"#).map { "#\($0)" }
         let rankMonth = firstCapture(in: html, pattern: #"Past Month:.*?#(\d+)"#).map { "#\($0)" }
         let rankDay = firstCapture(in: html, pattern: #"Yesterday:.*?#(\d+)"#).map { "#\($0)" }
+
+        // Prefer labeled period visit totals when present; fall back to sequential `.stdv` cells for compact fixtures
+        let labeledAll = firstCapture(in: html, pattern: #"(?is)All-Time\s*(?:Visits)?[^<]*</t[hd]>\s*<td[^>]*class="stdv"[^>]*>([^<]+)</td>"#)
+        let labeledYear = firstCapture(in: html, pattern: #"(?is)(?:Past Year|Yearly Stats)[^<]*</(?:t[hd]|h\d|div)>\s*(?:<[^>]+>\s*)*<td[^>]*class="stdv"[^>]*>([^<]+)</td>"#)
+        let labeledMonth = firstCapture(in: html, pattern: #"(?is)(?:Past Month|Monthly Stats)[^<]*</(?:t[hd]|h\d|div)>\s*(?:<[^>]+>\s*)*<td[^>]*class="stdv"[^>]*>([^<]+)</td>"#)
+        let labeledDay = firstCapture(in: html, pattern: #"(?is)(?:Yesterday|Daily Stats)[^<]*</(?:t[hd]|h\d|div)>\s*(?:<[^>]+>\s*)*<td[^>]*class="stdv"[^>]*>([^<]+)</td>"#)
 
         let allNumbers: [String] = {
             guard let regex = try? NSRegularExpression(pattern: #"<td class="stdv">([^<]+)</td>"#) else { return [] }
@@ -972,10 +1180,10 @@ public enum EHHTMLParser {
         let favCount = firstCapture(in: html, pattern: #"Favorited:\s*<strong>([^<]+)</strong>"#)
 
         return GalleryStatsInfo(
-            visitsAllTime: allNumbers.indices.contains(0) ? allNumbers[0] : "—",
-            visitsPastYear: allNumbers.indices.contains(1) ? allNumbers[1] : "—",
-            visitsPastMonth: allNumbers.indices.contains(2) ? allNumbers[2] : "—",
-            visitsYesterday: allNumbers.indices.contains(3) ? allNumbers[3] : "—",
+            visitsAllTime: labeledAll ?? (allNumbers.indices.contains(0) ? allNumbers[0] : "—"),
+            visitsPastYear: labeledYear ?? (allNumbers.indices.contains(1) ? allNumbers[1] : "—"),
+            visitsPastMonth: labeledMonth ?? (allNumbers.indices.contains(2) ? allNumbers[2] : "—"),
+            visitsYesterday: labeledDay ?? (allNumbers.indices.contains(3) ? allNumbers[3] : "—"),
             rankAllTime: rankAll,
             rankPastYear: rankYear,
             rankPastMonth: rankMonth,
@@ -1009,52 +1217,58 @@ public enum EHHTMLParser {
         }
 
         var entries: [MyTagEntry] = []
-        if let rowRegex = try? NSRegularExpression(pattern: #"(?s)<div id="usertag_(\d+)"[^>]*>(.*?)</div>\s*</div>"#) {
-            for match in rowRegex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-                guard let idR = Range(match.range(at: 1), in: html),
-                      let bodyR = Range(match.range(at: 2), in: html),
-                      let tagID = Int(html[idR]) else { continue }
-                let body = String(html[bodyR])
-                guard let tagName = firstCapture(in: body, pattern: #"title="([^"]+)""#)
-                    .map({ decodeHTMLEntities($0) }) else { continue }
-                let isWatched = body.contains("tagwatch_\(tagID)\" checked") || body.contains("id=\"tagwatch_\(tagID)\"[^>]*checked")
-                let isHidden = body.contains("taghide_\(tagID)\" checked")
-                let weight = firstCapture(in: body, pattern: #"id="tagweight_\#(tagID)"[^>]*value="(-?\d+)""#).flatMap(Int.init) ?? 10
-                let color = firstCapture(in: body, pattern: #"id="tagcolor_\#(tagID)"[^>]*value="(#[0-9a-fA-F]{6})""#)
-                entries.append(
-                    MyTagEntry(
-                        tagID: tagID,
-                        tag: tagName,
-                        isWatched: isWatched,
-                        isHidden: isHidden,
-                        weight: weight,
-                        colorHex: color
-                    )
+        let rowBlocks = splitBlocks(html: html, separator: "<div id=\"usertag_")
+        for block in rowBlocks {
+            guard let idStr = firstCapture(in: block, pattern: #"^<div id="usertag_(\d+)""#),
+                  let tagID = Int(idStr),
+                  tagID > 0 else { continue } // Skip template row `usertag_0`
+            guard let tagName = firstCapture(in: block, pattern: #"title="([^"]+)""#)
+                .map({ decodeHTMLEntities($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
+                  !tagName.isEmpty else { continue }
+
+            let watchInput = firstCapture(in: block, pattern: #"(<input[^>]*id="tagwatch_\#(tagID)"[^>]*>)"#) ?? ""
+            let hideInput = firstCapture(in: block, pattern: #"(<input[^>]*id="taghide_\#(tagID)"[^>]*>)"#) ?? ""
+            let isWatched = watchInput.localizedCaseInsensitiveContains("checked")
+            let isHidden = hideInput.localizedCaseInsensitiveContains("checked")
+            let weight = firstCapture(in: block, pattern: #"id="tagweight_\#(tagID)"[^>]*value="(-?\d+)""#).flatMap(Int.init)
+                ?? firstCapture(in: block, pattern: #"value="(-?\d+)"[^>]*id="tagweight_\#(tagID)""#).flatMap(Int.init)
+                ?? 10
+            let color = firstCapture(in: block, pattern: #"id="tagcolor_\#(tagID)"[^>]*value="(#[0-9a-fA-F]{6})""#)
+                ?? firstCapture(in: block, pattern: #"value="(#[0-9a-fA-F]{6})"[^>]*id="tagcolor_\#(tagID)""#)
+            entries.append(
+                MyTagEntry(
+                    tagID: tagID,
+                    tag: tagName,
+                    isWatched: isWatched,
+                    isHidden: isHidden,
+                    weight: weight,
+                    colorHex: color
                 )
-            }
+            )
         }
 
         return MyTagsPageData(activeTagSetNo: activeSet, tagSets: tagSets, entries: entries)
     }
 
-    // MARK: - Gallery URL / GID-Token Parser
+    // MARK: - Gallery URL / GID-Token Parser (Strict Whole-Input Validation + Host Preservation)
 
     public static func parseGalleryURL(_ raw: String) -> EHGalleryRef? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let regex = try? NSRegularExpression(pattern: #"(?:https?://(?:e-hentai|exhentai)\.org)?/?g/(\d+)/([0-9a-fA-F]+)/?"#),
+        if let regex = try? NSRegularExpression(pattern: #"^(?:https://(e-hentai|exhentai)\.org)?/?g/(\d+)/([0-9a-fA-F]{6,16})/?(?:\?[^#\s]*)?(?:#\S*)?$"#, options: [.caseInsensitive]),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-           let gidR = Range(match.range(at: 1), in: trimmed),
-           let tokR = Range(match.range(at: 2), in: trimmed),
+           let gidR = Range(match.range(at: 2), in: trimmed),
+           let tokR = Range(match.range(at: 3), in: trimmed),
            let gid = Int64(trimmed[gidR]) {
-            return EHGalleryRef(gid: gid, token: String(trimmed[tokR]))
+            let parsedHost: String? = Range(match.range(at: 1), in: trimmed).map { "\(trimmed[$0].lowercased()).org" }
+            return EHGalleryRef(gid: gid, token: String(trimmed[tokR]), host: parsedHost)
         }
         if let regex = try? NSRegularExpression(pattern: #"^(\d+)[/\s:_-]+([0-9a-fA-F]{6,16})$"#),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
            let gidR = Range(match.range(at: 1), in: trimmed),
            let tokR = Range(match.range(at: 2), in: trimmed),
            let gid = Int64(trimmed[gidR]) {
-            return EHGalleryRef(gid: gid, token: String(trimmed[tokR]))
+            return EHGalleryRef(gid: gid, token: String(trimmed[tokR]), host: nil)
         }
         return nil
     }
@@ -1109,19 +1323,58 @@ public enum EHHTMLParser {
         )
     }
 
-    public static func mapCategory(_ raw: String) -> GalleryCategory {
-        switch raw.lowercased() {
+    private static func parseBlockCategory(from block: String) -> GalleryCategory {
+        let pattern = #"<div[^>]*class="[^"]*\b(?:cn|cs)\s+ct([0-9a-zA-Z]+)\b[^"]*"[^>]*>([^<]*)</div>"#
+        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+           let match = regex.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)) {
+            if let textRange = Range(match.range(at: 2), in: block) {
+                let rawText = decodeHTMLEntities(String(block[textRange])).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rawText.isEmpty, let mapped = mapCategoryExact(rawText) {
+                    return mapped
+                }
+            }
+            if let codeRange = Range(match.range(at: 1), in: block),
+               let byClass = mapCategoryClassCode(String(block[codeRange])) {
+                return byClass
+            }
+        }
+        return .misc
+    }
+
+    private static func mapCategoryClassCode(_ code: String) -> GalleryCategory? {
+        switch code.lowercased() {
+        case "1": .misc
+        case "2": .doujinshi
+        case "3": .manga
+        case "4": .artistCG
+        case "5": .gameCG
+        case "6": .imageSet
+        case "7": .cosplay
+        case "8": .asianPorn
+        case "9": .nonH
+        case "a", "10": .western
+        default: nil
+        }
+    }
+
+    private static func mapCategoryExact(_ raw: String) -> GalleryCategory? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "doujinshi": .doujinshi
         case "manga": .manga
         case "artist cg", "artist cg sets": .artistCG
         case "game cg", "game cg sets": .gameCG
         case "western": .western
-        case "non-h": .nonH
+        case "non-h", "nonh": .nonH
         case "image set", "image sets": .imageSet
         case "cosplay": .cosplay
         case "asian porn": .asianPorn
-        default: .misc
+        case "misc": .misc
+        default: nil
         }
+    }
+
+    public static func mapCategory(_ raw: String) -> GalleryCategory {
+        mapCategoryExact(raw) ?? .misc
     }
 
     private static func palette(for category: GalleryCategory) -> [String] {

@@ -1,6 +1,7 @@
 import ComicCore
 import PhotosUI
 import SwiftUI
+import UIKit
 
 // MARK: - Browse View (Clean Editorial iOS Grid, Segmented Feed Bar, Bilingual Tag Autocomplete & Image Search)
 
@@ -11,6 +12,9 @@ public struct BrowseView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var searchText: String
+    @State private var isSearchPresented: Bool = false
+    @State private var isDismissingAfterSubmit: Bool = false
+    @State private var suppressSuggestionsForText: String = ""
     @State private var showFilterSheet = false
     @State private var showQuickSearchSheet = false
     @State private var showImageSearchSheet = false
@@ -38,31 +42,60 @@ public struct BrowseView: View {
     }
 
     public var body: some View {
-        contentBody
-            .navigationTitle(store.l10n.tabTitle(.browse))
-            .navigationBarTitleDisplayMode(isSplitMode ? .inline : .large)
-            .searchable(text: $searchText, prompt: store.l10n.searchPrompt)
-            .searchSuggestions {
-                searchSuggestionsContent
-            }
-            .onSubmit(of: .search) {
-                Task { await store.submitSearchQuery(searchText) }
-            }
-            .onChange(of: searchText) { _, newValue in
-                if newValue.isEmpty && !store.searchFilter.keyword.isEmpty {
-                    Task { await store.submitSearchQuery("") }
-                }
-            }
-            .onChange(of: store.searchFilter.keyword) { _, newKeyword in
-                if searchText != newKeyword {
-                    searchText = newKeyword
-                }
-            }
-            .onAppear {
-                if searchText != store.searchFilter.keyword {
+        ZStack {
+            contentBody
+        }
+        .navigationTitle(store.l10n.tabTitle(.browse))
+        .navigationBarTitleDisplayMode(isSplitMode ? .inline : .large)
+        .searchable(
+            text: $searchText,
+            isPresented: $isSearchPresented,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: store.l10n.searchPrompt
+        )
+        .searchSuggestions {
+            searchSuggestionsContent
+        }
+        .onSubmit(of: .search) {
+            triggerSearch(searchText)
+        }
+        .onChange(of: isSearchPresented) { _, presented in
+            if presented {
+                isDismissingAfterSubmit = false
+                suppressSuggestionsForText = ""
+                if searchText.isEmpty && !store.searchFilter.keyword.isEmpty {
                     searchText = store.searchFilter.keyword
                 }
             }
+        }
+        .onChange(of: searchText) { _, newValue in
+            if isDismissingAfterSubmit {
+                if newValue.isEmpty && !store.searchFilter.keyword.isEmpty {
+                    searchText = store.searchFilter.keyword
+                }
+                return
+            }
+            if newValue != suppressSuggestionsForText {
+                suppressSuggestionsForText = ""
+            }
+            if newValue.isEmpty && !store.searchFilter.keyword.isEmpty {
+                Task { await store.submitSearchQuery("") }
+            }
+        }
+        .onChange(of: store.searchFilter.keyword) { _, newKeyword in
+            if searchText != newKeyword {
+                searchText = newKeyword
+            }
+            suppressSuggestionsForText = newKeyword
+        }
+        .onAppear {
+            if searchText != store.searchFilter.keyword {
+                searchText = store.searchFilter.keyword
+            }
+            if !store.searchFilter.keyword.isEmpty {
+                suppressSuggestionsForText = store.searchFilter.keyword
+            }
+        }
             .toolbar {
                 if !isSplitMode {
                     ToolbarItem(placement: .topBarLeading) {
@@ -72,29 +105,35 @@ public struct BrowseView: View {
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
-                        Picker("Layout Density", selection: Binding(
-                            get: { store.settings.browseDensity },
-                            set: { density in
-                                ComicHaptics.selection()
-                                Task { await store.updateSettings { $0.browseDensity = density } }
-                            }
-                        )) {
+                        Picker(
+                            store.l10n.t(en: "Layout Density", zhHans: "布局样式", zhHant: "版面樣式", ja: "レイアウト"),
+                            selection: Binding(
+                                get: { store.settings.browseDensity },
+                                set: { density in
+                                    ComicHaptics.selection()
+                                    Task { await store.updateSettings { $0.browseDensity = density } }
+                                }
+                            )
+                        ) {
                             ForEach(BrowseDensity.allCases) { mode in
-                                Label(mode.displayName, systemImage: mode.systemImage).tag(mode)
+                                Label(store.l10n.browseDensityTitle(mode), systemImage: mode.systemImage).tag(mode)
                             }
                         }
 
                         if isSplitMode {
-                            Section("Data Source") {
-                                Picker("Mode", selection: Binding(
-                                    get: { store.settings.serviceMode },
-                                    set: { newMode in
-                                        ComicHaptics.selection()
-                                        Task { await store.updateSettings { $0.serviceMode = newMode } }
-                                    }
-                                )) {
+                            Section(store.l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース")) {
+                                Picker(
+                                    store.l10n.t(en: "Mode", zhHans: "模式", zhHant: "模式", ja: "モード"),
+                                    selection: Binding(
+                                        get: { store.settings.serviceMode },
+                                        set: { newMode in
+                                            ComicHaptics.selection()
+                                            Task { await store.updateSettings { $0.serviceMode = newMode } }
+                                        }
+                                    )
+                                ) {
                                     ForEach(ServiceMode.allCases) { mode in
-                                        Text(mode.displayName).tag(mode)
+                                        Text(store.l10n.serviceModeTitle(mode)).tag(mode)
                                     }
                                 }
                             }
@@ -130,20 +169,29 @@ public struct BrowseView: View {
                             }
                         }
                     } label: {
-                        Label("Display Mode", systemImage: store.settings.browseDensity.systemImage)
+                        Label(
+                            store.l10n.t(en: "Display Mode", zhHans: "显示与工具", zhHant: "顯示與工具", ja: "表示とツール"),
+                            systemImage: store.settings.browseDensity.systemImage
+                        )
                     }
 
                     Button {
                         showQuickSearchSheet = true
                     } label: {
-                        Label("Saved Searches", systemImage: store.quickSearches.isEmpty ? "bookmark" : "bookmark.fill")
+                        Label(
+                            store.l10n.t(en: "Saved Searches", zhHans: "快捷搜索", zhHant: "快捷搜尋", ja: "クイック検索"),
+                            systemImage: store.quickSearches.isEmpty ? "bookmark" : "bookmark.fill"
+                        )
                     }
 
                     Button {
+                        if searchText != store.searchFilter.keyword {
+                            store.searchFilter.keyword = searchText
+                        }
                         showFilterSheet = true
                     } label: {
                         Label(
-                            "Filters",
+                            store.l10n.t(en: "Filters", zhHans: "筛选", zhHant: "篩選", ja: "フィルター"),
                             systemImage: store.searchFilter.activeFilterCount > 0
                                 ? "line.3.horizontal.decrease.circle.fill"
                                 : "line.3.horizontal.decrease.circle"
@@ -201,10 +249,11 @@ public struct BrowseView: View {
                 guard let item else { return }
                 let opts = imageSearchOptions
                 Task {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
+                    if let rawData = try? await item.loadTransferable(type: Data.self) {
+                        let jpegData = UIImage(data: rawData)?.jpegData(compressionQuality: 0.9) ?? rawData
                         showImageSearchSheet = false
                         selectedPhotoItem = nil
-                        await store.searchByImage(data: data, filename: "lookup.jpg", options: opts)
+                        await store.searchByImage(data: jpegData, filename: "lookup.jpg", options: opts)
                     }
                 }
             }
@@ -237,30 +286,39 @@ public struct BrowseView: View {
 
     private var serviceModeMenu: some View {
         Menu {
-            Picker("Data Source", selection: Binding(
-                get: { store.settings.serviceMode },
-                set: { newMode in
-                    ComicHaptics.selection()
-                    Task { await store.updateSettings { $0.serviceMode = newMode } }
-                }
-            )) {
+            Picker(
+                store.l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース"),
+                selection: Binding(
+                    get: { store.settings.serviceMode },
+                    set: { newMode in
+                        ComicHaptics.selection()
+                        Task { await store.updateSettings { $0.serviceMode = newMode } }
+                    }
+                )
+            ) {
                 ForEach(ServiceMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
+                    Text(store.l10n.serviceModeTitle(mode)).tag(mode)
                 }
             }
 
             if store.settings.serviceMode == .authorizedProduction,
                case .authorized = store.sessionStatus {
-                Section("Site") {
+                Section(store.l10n.t(en: "Site", zhHans: "切换站点", zhHant: "切換站點", ja: "サイト")) {
                     Button {
                         Task { _ = await store.switchLiveHost("e-hentai.org") }
                     } label: {
-                        Label("E-Hentai (表站)", systemImage: store.activeLiveHost == "e-hentai.org" ? "checkmark" : "globe")
+                        Label(
+                            store.l10n.t(en: "E-Hentai", zhHans: "E-Hentai（表站）", zhHant: "E-Hentai（表站）", ja: "E-Hentai（表）"),
+                            systemImage: store.activeLiveHost == "e-hentai.org" ? "checkmark" : "globe"
+                        )
                     }
                     Button {
                         Task { _ = await store.switchLiveHost("exhentai.org") }
                     } label: {
-                        Label("ExHentai (里站)", systemImage: store.activeLiveHost == "exhentai.org" ? "checkmark" : "lock.shield")
+                        Label(
+                            store.l10n.t(en: "ExHentai", zhHans: "ExHentai（里站）", zhHant: "ExHentai（裡站）", ja: "ExHentai（裏）"),
+                            systemImage: store.activeLiveHost == "exhentai.org" ? "checkmark" : "lock.shield"
+                        )
                     }
                 }
             }
@@ -281,15 +339,22 @@ public struct BrowseView: View {
         case .idle, .loading:
             VStack(spacing: 12) {
                 if !isSplitMode {
-                    feedPickerBar
+                    feedHeaderBars
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
                 }
                 Spacer()
                 ProgressView()
-                Text("Loading \(store.feedSource.displayName.lowercased()) catalog…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Text(
+                    store.l10n.t(
+                        en: "Loading \(store.l10n.feedTitle(store.feedSource).lowercased()) catalog…",
+                        zhHans: "正在加载「\(store.l10n.feedTitle(store.feedSource))」列表…",
+                        zhHant: "正在載入「\(store.l10n.feedTitle(store.feedSource))」清單…",
+                        ja: "\(store.l10n.feedTitle(store.feedSource))を読み込み中…"
+                    )
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -297,24 +362,60 @@ public struct BrowseView: View {
         case .empty(let message):
             VStack(spacing: 0) {
                 if !isSplitMode {
-                    feedPickerBar
+                    feedHeaderBars
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
                 }
                 ContentUnavailableView {
-                    Label("No Galleries Found", systemImage: "magnifyingglass")
+                    Label(
+                        store.l10n.t(en: "No Galleries Found", zhHans: "未找到画廊", zhHant: "找不到畫廊", ja: "ギャラリーが見つかりません"),
+                        systemImage: "magnifyingglass"
+                    )
                 } description: {
-                    Text(message)
+                    if store.nextCursor != nil || store.activeImageSearchNextURL != nil {
+                        Text(
+                            store.l10n.t(
+                                en: "\(message) More server pages are available — tap Load Next Page to keep searching.",
+                                zhHans: "\(message) 后续页面仍有更多结果，可点击「加载下一页」继续查找。",
+                                zhHant: "\(message) 後續頁面仍有更多結果，可點擊「載入下一頁」繼續尋找。",
+                                ja: "\(message) 次のページに一致する結果がある場合があります。"
+                            )
+                        )
+                    } else {
+                        Text(message)
+                    }
                 } actions: {
-                    if !store.searchFilter.isDefault {
-                        Button("Reset Filters") {
-                            store.searchFilter = SearchFilter()
-                            searchText = ""
+                    if store.nextCursor != nil || store.activeImageSearchNextURL != nil {
+                        Button(
+                            store.l10n.t(en: "Load Next Page", zhHans: "加载下一页", zhHant: "載入下一頁", ja: "次のページを読み込む")
+                        ) {
+                            Task { await store.loadBrowse(reset: false) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    if !store.searchFilter.isDefault && (store.feedSource == .popular || store.feedSource == .toplist) {
+                        Button(
+                            store.l10n.t(
+                                en: "Search All in \(store.l10n.feedTitle(.latest))",
+                                zhHans: "在「\(store.l10n.feedTitle(.latest))」中全站搜索",
+                                zhHant: "在「\(store.l10n.feedTitle(.latest))」中全站搜尋",
+                                ja: "「\(store.l10n.feedTitle(.latest))」で全サイト検索"
+                            )
+                        ) {
+                            store.feedSource = .latest
                             Task { await store.loadBrowse(reset: true) }
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    Button("Refresh") {
+                    if !store.searchFilter.isDefault {
+                        Button(store.l10n.resetFilters) {
+                            store.searchFilter = SearchFilter()
+                            searchText = ""
+                            Task { await store.loadBrowse(reset: true) }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    Button(store.l10n.refresh) {
                         Task { await store.loadBrowse(reset: true) }
                     }
                     .buttonStyle(.bordered)
@@ -324,22 +425,25 @@ public struct BrowseView: View {
         case .failed(let error):
             VStack(spacing: 0) {
                 if !isSplitMode {
-                    feedPickerBar
+                    feedHeaderBars
                         .padding(.horizontal, 16)
                         .padding(.top, 4)
                 }
                 ContentUnavailableView {
-                    Label("Could Not Load Catalog", systemImage: "exclamationmark.triangle")
+                    Label(
+                        store.l10n.t(en: "Could Not Load Catalog", zhHans: "目录加载失败", zhHant: "目錄載入失敗", ja: "カタログを読み込めません"),
+                        systemImage: "exclamationmark.triangle"
+                    )
                 } description: {
-                    Text(error.localizedDescription)
+                    Text(store.l10n.serviceErrorMessage(error))
                 } actions: {
-                    Button("Retry") {
+                    Button(store.l10n.retry) {
                         Task { await store.loadBrowse(reset: true) }
                     }
                     .buttonStyle(.borderedProminent)
 
                     if store.settings.serviceMode == .authorizedProduction {
-                        Button("Switch to Mock Mode") {
+                        Button(store.l10n.t(en: "Switch to Mock Mode", zhHans: "切换到模拟模式", zhHant: "切換到模擬模式", ja: "モックモードに切替")) {
                             Task { await store.updateSettings { $0.serviceMode = .mockSanitized } }
                         }
                         .buttonStyle(.bordered)
@@ -351,14 +455,12 @@ public struct BrowseView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if !isSplitMode {
-                        feedPickerBar
-                    }
-
-                    if store.feedSource == .toplist {
+                        feedHeaderBars
+                    } else if store.feedSource == .toplist {
                         toplistTimeframeBar
                     }
 
-                    if !store.searchFilter.isDefault {
+                    if !store.searchFilter.isDefault || store.isImageSearchActive {
                         activeFilterStrip
                     }
 
@@ -377,10 +479,45 @@ public struct BrowseView: View {
     }
 
     @ViewBuilder
+    private var feedHeaderBars: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            feedPickerBar
+            if !store.settings.visibleFeedOrder.contains(store.feedSource) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                    Text(
+                        store.l10n.t(
+                            en: "Showing temporary full-catalog results (\(store.l10n.feedTitle(store.feedSource)))",
+                            zhHans: "当前为临时全站搜索视图（\(store.l10n.feedTitle(store.feedSource))）",
+                            zhHant: "目前為臨時全站搜尋檢視（\(store.l10n.feedTitle(store.feedSource))）",
+                            ja: "全カタログ検索結果を表示中（\(store.l10n.feedTitle(store.feedSource))）"
+                        )
+                    )
+                    .font(.caption)
+                    Spacer()
+                    Button(store.l10n.t(en: "Back", zhHans: "返回", zhHant: "返回", ja: "戻る")) {
+                        store.feedSource = store.settings.defaultStartupFeed
+                        Task { await store.loadBrowse(reset: true) }
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if store.feedSource == .toplist {
+                toplistTimeframeBar
+            }
+        }
+    }
+
+    @ViewBuilder
     private var feedPickerBar: some View {
         let visibleFeeds = store.settings.visibleFeedOrder
         if visibleFeeds.count > 1 {
-            Picker("Feed Source", selection: Binding(
+            Picker(store.l10n.t(en: "Feed Source", zhHans: "频道切换", zhHant: "頻道切換", ja: "フィード"), selection: Binding(
                 get: { visibleFeeds.contains(store.feedSource) ? store.feedSource : (visibleFeeds.first ?? .latest) },
                 set: { newSource in
                     ComicHaptics.selection()
@@ -419,15 +556,72 @@ public struct BrowseView: View {
         }
     }
 
+    private var activeCategorySummary: String? {
+        let included = store.searchFilter.includedCategories
+        let total = GalleryCategory.allCases.count
+        guard included.count < total else { return nil }
+        let sep = store.l10n.t(en: ", ", zhHans: "、", zhHant: "、", ja: "・")
+        let includedOrdered = GalleryCategory.allCases.filter { included.contains($0) }
+        let excludedOrdered = GalleryCategory.allCases.filter { !included.contains($0) }
+        if includedOrdered.count <= 2 {
+            let names = includedOrdered.map { store.l10n.categoryTitle($0) }.joined(separator: sep)
+            return store.l10n.t(
+                en: "Only: \(names)",
+                zhHans: "仅看：\(names)",
+                zhHant: "僅看：\(names)",
+                ja: "表示：\(names)"
+            )
+        }
+        if excludedOrdered.count <= 2 {
+            let names = excludedOrdered.map { store.l10n.categoryTitle($0) }.joined(separator: sep)
+            return store.l10n.t(
+                en: "Excluded: \(names)",
+                zhHans: "已排除：\(names)",
+                zhHant: "已排除：\(names)",
+                ja: "除外：\(names)"
+            )
+        }
+        return store.l10n.t(
+            en: "\(included.count)/\(total) categories",
+            zhHans: "已选 \(included.count)/\(total) 分类",
+            zhHant: "已選 \(included.count)/\(total) 分類",
+            ja: "\(included.count)/\(total) カテゴリ"
+        )
+    }
+
     private var activeFilterStrip: some View {
-        HStack(spacing: 8) {
-            Label("\(store.totalResultCount) results", systemImage: "line.3.horizontal.decrease.circle.fill")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+        let trimmedKeyword = store.searchFilter.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let countText = store.l10n.t(
+            en: "\(store.totalResultCount) results",
+            zhHans: "共 \(store.totalResultCount) 条结果",
+            zhHant: "共 \(store.totalResultCount) 筆結果",
+            ja: "\(store.totalResultCount) 件の結果"
+        )
+        var segments: [String] = []
+        if !trimmedKeyword.isEmpty {
+            segments.append("「\(trimmedKeyword)」")
+        }
+        if let catSummary = activeCategorySummary {
+            segments.append(catSummary)
+        }
+        segments.append(countText)
+        let labelText = segments.joined(separator: " · ")
+
+        return HStack(spacing: 8) {
+            Button {
+                showFilterSheet = true
+            } label: {
+                Label(labelText, systemImage: trimmedKeyword.isEmpty ? "line.3.horizontal.decrease.circle.fill" : "magnifyingglass")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
             Spacer()
-            Button("Clear Filters") {
+            Button(store.l10n.clearFilters) {
                 store.searchFilter = SearchFilter()
                 searchText = ""
+                suppressSuggestionsForText = ""
                 Task { await store.loadBrowse(reset: true) }
             }
             .font(.caption.weight(.semibold))
@@ -519,36 +713,75 @@ public struct BrowseView: View {
         }
         .contextMenu {
             let savedPage = store.readingProgress[item.id]?.currentPageIndex
-            Button(savedPage.map { "Continue Page \($0 + 1)" } ?? "Read Now", systemImage: "book.pages") {
+            Button(
+                savedPage.map { store.l10n.resumePage($0 + 1) } ?? store.l10n.startReading,
+                systemImage: "book.pages"
+            ) {
                 store.openReader(for: item)
             }
 
-            Menu("Favorite (Local)", systemImage: store.favorites[item.id] != nil ? "heart.fill" : "heart") {
+            Menu(
+                store.l10n.t(en: "Favorite (Local)", zhHans: "本地收藏", zhHant: "本地收藏", ja: "ローカルお気に入り"),
+                systemImage: store.favorites[item.id] != nil ? "heart.fill" : "heart"
+            ) {
                 if store.favorites[item.id] != nil {
-                    Button("Remove Favorite", role: .destructive) {
+                    Button(
+                        store.l10n.t(en: "Remove Favorite", zhHans: "取消收藏", zhHant: "取消收藏", ja: "お気に入り解除"),
+                        role: .destructive
+                    ) {
                         Task { await store.toggleFavorite(gallery: item) }
                     }
                 }
                 ForEach(store.favoriteCategories) { cat in
-                    Button(cat.name) {
+                    Button(store.l10n.favoriteCategoryDisplayName(cat)) {
                         Task { await store.setFavorite(gallery: item, categoryIndex: cat.index) }
                     }
                 }
             }
 
             if taskStatus == .completed {
-                Button("Remove Offline Copy", systemImage: "trash", role: .destructive) {
+                Button(
+                    store.l10n.t(en: "Remove Offline Copy", zhHans: "删除离线副本", zhHant: "刪除離線副本", ja: "オフラインデータを削除"),
+                    systemImage: "trash",
+                    role: .destructive
+                ) {
                     Task { await store.deleteOfflineDownload(galleryID: item.id) }
                 }
             } else {
-                Button("Save Offline", systemImage: "arrow.down.circle") {
+                Button(
+                    store.l10n.t(en: "Save Offline", zhHans: "离线保存", zhHant: "離線儲存", ja: "オフライン保存"),
+                    systemImage: "arrow.down.circle"
+                ) {
                     Task { await store.startOfflineDownload(gallery: item) }
                 }
             }
 
-            Button("Only \(item.category.displayName)", systemImage: "line.3.horizontal.decrease") {
+            let categoryLabel = store.l10n.categoryTitle(item.category)
+            Button(
+                store.l10n.t(
+                    en: "Only \(categoryLabel)",
+                    zhHans: "仅看「\(categoryLabel)」",
+                    zhHant: "僅看「\(categoryLabel)」",
+                    ja: "「\(categoryLabel)」のみ表示"
+                ),
+                systemImage: "line.3.horizontal.decrease"
+            ) {
                 store.searchFilter.includedCategories = [item.category]
                 Task { await store.loadBrowse(reset: true) }
+            }
+            if store.searchFilter.includedCategories.count > 1 && store.searchFilter.includedCategories.contains(item.category) {
+                Button(
+                    store.l10n.t(
+                        en: "Exclude \(categoryLabel)",
+                        zhHans: "排除「\(categoryLabel)」",
+                        zhHant: "排除「\(categoryLabel)」",
+                        ja: "「\(categoryLabel)」を除外"
+                    ),
+                    systemImage: "minus.circle"
+                ) {
+                    store.searchFilter.includedCategories.remove(item.category)
+                    Task { await store.loadBrowse(reset: true) }
+                }
             }
         } preview: {
             GalleryContextMenuPreview(gallery: item, progress: store.readingProgress[item.id])
@@ -557,16 +790,16 @@ public struct BrowseView: View {
 
     @ViewBuilder
     private var paginationFooter: some View {
-        if store.nextCursor != nil {
+        if store.nextCursor != nil || store.activeImageSearchNextURL != nil {
             HStack {
                 Spacer()
                 if store.isLoadingMore {
-                    ProgressView("Loading more…")
+                    ProgressView(store.l10n.t(en: "Loading more…", zhHans: "正在加载更多…", zhHant: "正在載入更多…", ja: "読み込み中…"))
                 } else {
                     Button {
                         Task { await store.loadBrowse(reset: false) }
                     } label: {
-                        Label("Load More", systemImage: "arrow.down.circle")
+                        Label(store.l10n.loadMore, systemImage: "arrow.down.circle")
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
                     }
@@ -578,58 +811,94 @@ public struct BrowseView: View {
         }
     }
 
+    private var isSuggestionsSuppressed: Bool {
+        !suppressSuggestionsForText.isEmpty && searchText == suppressSuggestionsForText
+    }
+
+    private func triggerSearch(_ query: String) {
+        let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        isDismissingAfterSubmit = true
+        suppressSuggestionsForText = cleaned
+        store.searchFilter.keyword = cleaned
+        searchText = cleaned
+        isSearchPresented = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        Task {
+            await store.submitSearchQuery(cleaned)
+            try? await Task.sleep(for: .milliseconds(250))
+            if !isSearchPresented && searchText != store.searchFilter.keyword {
+                searchText = store.searchFilter.keyword
+            }
+            isDismissingAfterSubmit = false
+        }
+    }
+
     @ViewBuilder
     private var searchSuggestionsContent: some View {
-        let liveSuggestions = store.tagTranslator.suggestTags(query: searchText, limit: 12)
-        if !liveSuggestions.isEmpty {
-            Section(store.l10n.t(en: "Tag Suggestions", zhHans: "标签智能补全（中/英）", zhHant: "標籤智慧補全（中/英）", ja: "タグ候補")) {
-                ForEach(liveSuggestions) { suggestion in
-                    Button {
-                        let newQuery = appendTagToken(suggestion.queryToken, to: searchText)
-                        searchText = newQuery
-                        Task { await store.submitSearchQuery(newQuery) }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(suggestion.chineseName ?? suggestion.name)
-                                    .font(.subheadline.weight(.medium))
-                                Text("\(store.displayNamespace(suggestion.namespace)) · \(suggestion.id)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.left")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    .searchCompletion(appendTagToken(suggestion.queryToken, to: searchText))
+        let _ = store.tagTranslationStatus.totalTags
+        if !isSuggestionsSuppressed {
+            let trimmedInput = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedInput.isEmpty {
+                Button {
+                    triggerSearch(trimmedInput)
+                } label: {
+                    Label(
+                        store.l10n.t(
+                            en: "Search \"\(trimmedInput)\"",
+                            zhHans: "搜索「\(trimmedInput)」",
+                            zhHant: "搜尋「\(trimmedInput)」",
+                            ja: "「\(trimmedInput)」を検索"
+                        ),
+                        systemImage: "magnifyingglass"
+                    )
+                    .font(.subheadline.weight(.semibold))
                 }
             }
-        }
 
-        if !store.searchHistory.isEmpty {
-            Section(store.l10n.t(en: "Recent Searches", zhHans: "最近搜索", zhHant: "最近搜尋", ja: "最近の検索")) {
-                ForEach(store.searchHistory.prefix(6), id: \.self) { query in
-                    Button {
-                        searchText = query
-                        Task { await store.submitSearchQuery(query) }
-                    } label: {
-                        Label(query, systemImage: "clock.arrow.circlepath")
+            let liveSuggestions = store.tagTranslator.suggestTags(query: searchText, limit: 12)
+            if !liveSuggestions.isEmpty {
+                Section(store.l10n.t(en: "Tag Suggestions", zhHans: "标签智能补全（中/英）", zhHant: "標籤智慧補全（中/英）", ja: "タグ候補")) {
+                    ForEach(liveSuggestions) { suggestion in
+                        Button {
+                            let newQuery = appendTagToken(suggestion.queryToken, to: searchText)
+                            triggerSearch(newQuery)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(suggestion.chineseName ?? suggestion.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text("\(store.displayNamespace(suggestion.namespace)) · \(suggestion.id)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.left")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
                     }
-                    .searchCompletion(query)
+                }
+            }
+
+            if !store.searchHistory.isEmpty {
+                Section(store.l10n.t(en: "Recent Searches", zhHans: "最近搜索", zhHant: "最近搜尋", ja: "最近の検索")) {
+                    ForEach(store.searchHistory.prefix(6), id: \.self) { query in
+                        Button {
+                            triggerSearch(query)
+                        } label: {
+                            Label(query, systemImage: "clock.arrow.circlepath")
+                                .foregroundStyle(.primary)
+                        }
+                    }
                 }
             }
         }
     }
 
     private func appendTagToken(_ token: String, to existing: String) -> String {
-        let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let lastSpace = trimmed.lastIndex(of: " ") else {
-            return token
-        }
-        let prefix = String(trimmed[..<lastSpace]).trimmingCharacters(in: .whitespaces)
-        return prefix.isEmpty ? token : "\(prefix) \(token)"
+        TagTranslationService.replacingActiveFragment(in: existing, with: token)
     }
 }
 

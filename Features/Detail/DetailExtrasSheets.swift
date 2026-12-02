@@ -185,7 +185,7 @@ public struct ArchiveDownloadSheetView: View {
         case .success(let info):
             archiveInfo = info
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
         }
         isLoading = false
     }
@@ -197,7 +197,7 @@ public struct ArchiveDownloadSheetView: View {
             generatedDownloadURL = url
             openURL(url)
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
         }
         isRequestingLink = false
     }
@@ -209,7 +209,7 @@ public struct ArchiveDownloadSheetView: View {
         case .success(let task):
             importedOfflineCount = task.completedPages.count
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
         }
         isRequestingLink = false
     }
@@ -267,9 +267,16 @@ public struct GalleryCommentsSheetView: View {
                                     Text(comment.postedAt.formatted(date: .abbreviated, time: .shortened))
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
-                                    Text("Score \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                                    Text(
+                                        store.l10n.t(
+                                            en: "Score \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                                            zhHans: "评分 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                                            zhHant: "評分 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")",
+                                            ja: "評価 \(comment.score >= 0 ? "+\(comment.score)" : "\(comment.score)")"
+                                        )
+                                    )
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                                 }
                                 Text(comment.body)
                                     .font(.subheadline)
@@ -430,7 +437,7 @@ public struct GalleryCommentsSheetView: View {
                 )
             }
         case .failure(let error):
-            statusError = error.localizedDescription
+            statusError = store.l10n.serviceErrorMessage(error)
         }
     }
 
@@ -441,7 +448,7 @@ public struct GalleryCommentsSheetView: View {
         case .success(let all):
             comments = all
         case .failure(let error):
-            statusError = error.localizedDescription
+            statusError = store.l10n.serviceErrorMessage(error)
         }
         isLoadingAll = false
     }
@@ -455,7 +462,7 @@ public struct GalleryCommentsSheetView: View {
             comments = updated
             draftComment = ""
         case .failure(let error):
-            statusError = error.localizedDescription
+            statusError = store.l10n.serviceErrorMessage(error)
         }
         isPosting = false
     }
@@ -653,6 +660,7 @@ public struct GalleryRatingSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var ratingValue: Double
     @State private var isSubmitting = false
+    @State private var errorMessage: String?
 
     public init(store: AppStore, gallery: GallerySummary, onRated: @escaping () -> Void) {
         self.store = store
@@ -664,7 +672,7 @@ public struct GalleryRatingSheetView: View {
 
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 Text(String(format: "%.1f / 5.0", ratingValue))
                     .font(.largeTitle.bold().monospacedDigit())
                     .foregroundStyle(.orange)
@@ -689,13 +697,26 @@ public struct GalleryRatingSheetView: View {
                     .tint(.orange)
                     .padding(.horizontal, 24)
 
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+
                 Button {
                     Task {
                         isSubmitting = true
-                        _ = await store.rateGallery(gallery, rating: ratingValue)
+                        errorMessage = nil
+                        let err = await store.rateGallery(gallery, rating: ratingValue)
                         isSubmitting = false
-                        onRated()
-                        dismiss()
+                        if let err {
+                            errorMessage = err
+                        } else {
+                            onRated()
+                            dismiss()
+                        }
                     }
                 } label: {
                     if isSubmitting {

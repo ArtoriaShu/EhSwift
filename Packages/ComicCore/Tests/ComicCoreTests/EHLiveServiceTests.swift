@@ -23,6 +23,11 @@ struct EHLiveServiceTests {
         #expect(parsed.refs[1] == EHGalleryRef(gid: 4372240, token: "4d51378946"))
         #expect(parsed.nextCursor == "4369799")
         #expect(parsed.totalCountEstimate == 12345)
+
+        let aboutHTML = #"<div class="searchtext"><p>Found about 1,450+ results.</p></div>"#
+        #expect(EHHTMLParser.parseCatalog(html: aboutHTML).totalCountEstimate == 1450)
+        let singularHTML = #"<div class="searchtext"><p>Found 1 result.</p></div>"#
+        #expect(EHHTMLParser.parseCatalog(html: singularHTML).totalCountEstimate == 1)
     }
 
     @Test("EHHTMLParser parses detail /s/ page links, comments, and refuses to bypass Content Warning")
@@ -106,8 +111,103 @@ struct EHLiveServiceTests {
         #expect(query.contains("f_srdd=4"))
         #expect(query.contains("next=4369799"))
 
+        // Verify advsearch=1 appears once and is included for f_sh / f_sto + f_sp bounds
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let advItems = comps?.queryItems?.filter { $0.name == "advsearch" } ?? []
+        #expect(advItems.count == 1)
+        #expect(comps?.queryItems?.first(where: { $0.name == "f_spf" })?.value == "10")
+        #expect(comps?.queryItems?.first(where: { $0.name == "f_spt" })?.value == "100")
+        #expect(comps?.queryItems?.first(where: { $0.name == "f_search" })?.value?.contains("language:english$") == true)
+
+        let expungedFilter = SearchFilter(includeExpunged: true, onlyWithTorrents: true)
+        let expungedURL = try await service.buildCatalogURL(
+            host: "e-hentai.org",
+            source: .latest,
+            filter: expungedFilter,
+            toplistTimeframe: .allTime,
+            cursor: nil
+        )
+        let expComps = URLComponents(url: expungedURL, resolvingAgainstBaseURL: false)
+        #expect(expComps?.queryItems?.contains(URLQueryItem(name: "advsearch", value: "1")) == true)
+        #expect(expComps?.queryItems?.contains(URLQueryItem(name: "f_sh", value: "on")) == true)
+        #expect(expComps?.queryItems?.contains(URLQueryItem(name: "f_sto", value: "on")) == true)
+
         await service.clearSession()
         #expect(await service.currentSessionStatus() == .signedOut)
+    }
+
+    @Test("SearchFilter matches quoted tags, language, categories, rating/pages, and sorts deterministically")
+    func searchFilterClientMatchingAndSorting() {
+        let g1 = GallerySummary(
+            id: "1",
+            token: "aaa",
+            title: "Beta Album",
+            subtitle: "",
+            category: .manga,
+            uploader: "alice",
+            publishedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            pageCount: 40,
+            fileSizeBytes: 1000,
+            language: "Chinese",
+            rating: 4.5,
+            ratingCount: 10,
+            coverAspectRatio: 0.71,
+            coverPalette: ["#111111"],
+            coverStyle: "live",
+            isPopular: true,
+            rankPosition: 2,
+            isWatched: false,
+            initialFavoriteCategory: nil,
+            tags: [ComicTag(namespace: "language", name: "chinese"), ComicTag(namespace: "parody", name: "blue archive")],
+            comments: []
+        )
+        let g2 = GallerySummary(
+            id: "2",
+            token: "bbb",
+            title: "Alpha Folio",
+            subtitle: "",
+            category: .doujinshi,
+            uploader: "bob",
+            publishedAt: Date(timeIntervalSince1970: 1_700_100_000),
+            pageCount: 120,
+            fileSizeBytes: 2000,
+            language: "Japanese",
+            rating: 3.8,
+            ratingCount: 5,
+            coverAspectRatio: 0.71,
+            coverPalette: ["#222222"],
+            coverStyle: "live",
+            isPopular: true,
+            rankPosition: 1,
+            isWatched: false,
+            initialFavoriteCategory: nil,
+            tags: [ComicTag(namespace: "artist", name: "bob")],
+            comments: []
+        )
+
+        let filter = SearchFilter(
+            keyword: "parody:\"blue archive$\"",
+            includedCategories: [.manga],
+            minRating: 4,
+            minPages: 20,
+            maxPages: 60,
+            language: "Chinese",
+            sortOption: .highestRated
+        )
+        #expect(filter.matches(g1) == true)
+        #expect(filter.matches(g2) == false)
+
+        let sortOnly = SearchFilter(sortOption: .mostPages)
+        #expect(sortOnly.isDefault == false)
+        #expect(sortOnly.activeFilterCount == 1)
+        let sortedByPages = sortOnly.applySort(to: [g1, g2], preserveDefaultOrder: true)
+        #expect(sortedByPages.map(\.id) == ["2", "1"])
+
+        let sortedByRating = SearchFilter(sortOption: .highestRated).applySort(to: [g2, g1], preserveDefaultOrder: true)
+        #expect(sortedByRating.map(\.id) == ["1", "2"])
+
+        let sortedByTitle = SearchFilter(sortOption: .titleAscending).applySort(to: [g1, g2], preserveDefaultOrder: true)
+        #expect(sortedByTitle.map(\.id) == ["2", "1"])
     }
 
     @Test("EHGDataItem maps official gdata JSON cleanly into GallerySummary with HTTPS coverURL")
@@ -522,6 +622,18 @@ struct EHLiveServiceTests {
         let enHits = translator.suggestTags(query: "female:stockings", limit: 10)
         #expect(enHits.contains { $0.namespace == "female" && $0.name == "stockings" })
 
+        let multiWordHits = translator.suggestTags(query: "big breasts", limit: 10)
+        #expect(multiWordHits.contains { $0.namespace == "female" && $0.name == "big breasts" })
+
+        let zhNamespaceHits = translator.suggestTags(query: "女性:巨乳", limit: 10)
+        #expect(zhNamespaceHits.contains { $0.namespace == "female" && $0.name == "big breasts" })
+
+        let chainedHits = translator.suggestTags(query: "parody:\"blue archive$\" 长筒袜", limit: 10)
+        #expect(chainedHits.contains { $0.namespace == "female" && $0.name == "stockings" })
+
+        // Trailing space means user is starting a new token -> don't re-suggest previous tag
+        #expect(translator.suggestTags(query: "parody:\"blue archive$\" ", limit: 10).isEmpty)
+
         // 3. Reload persisted local cache in a fresh instance
         let reloaded = TagTranslationService(overrideFileURL: tempFile)
         #expect(reloaded.status().isDownloaded == true)
@@ -580,8 +692,9 @@ struct EHLiveServiceTests {
 
         let ref1 = EHHTMLParser.parseGalleryURL("https://exhentai.org/g/4372585/c62606d2d7/")
         let ref2 = EHHTMLParser.parseGalleryURL("4372585/c62606d2d7")
-        #expect(ref1 == EHGalleryRef(gid: 4372585, token: "c62606d2d7"))
-        #expect(ref2 == ref1)
+        #expect(ref1 == EHGalleryRef(gid: 4372585, token: "c62606d2d7", host: "exhentai.org"))
+        #expect(ref2 == EHGalleryRef(gid: 4372585, token: "c62606d2d7", host: nil))
+        #expect(ref1?.gid == ref2?.gid && ref1?.token == ref2?.token)
     }
 
     @Test("LocalArchiveManager round-trips CBZ/ZIP archives cleanly and DurableLibraryStore exports/imports backup")
@@ -615,6 +728,153 @@ struct EHLiveServiceTests {
         let restored = try await store.importBackupJSON(backup)
         #expect(restored.settings.enableTagTranslation == false)
         #expect(restored.settings.defaultFavoriteSlot == 3)
+    }
+
+    @Test("Category parsing handles Western hex class cta without misclassifying as Misc, and builds accurate f_cats masks")
+    func westernClassAndCategoryFilterMasks() async throws {
+        let html = """
+        <table class="itg gltc">
+          <tr>
+            <td class="gl1c glcat"><div class="cn cta" onclick="document.location='https://e-hentai.org/western'">Western</div></td>
+            <td class="gl2c"><div class="glthumb"><div><img data-src="https://ehgt.org/w/01/western.webp" /></div></div></td>
+            <td class="gl3c glname"><a href="https://e-hentai.org/g/5000001/abcdef0123/"><div class="glink">Western Sample</div></a></td>
+          </tr>
+          <tr>
+            <td class="gl1c glcat"><div class="cn ct1" onclick="document.location='https://e-hentai.org/misc'">Misc</div></td>
+            <td class="gl2c"><div class="glthumb"><div><img data-src="https://ehgt.org/w/01/misc.webp" /></div></div></td>
+            <td class="gl3c glname"><a href="https://e-hentai.org/g/5000002/abcdef0124/"><div class="glink">Misc Sample</div></a></td>
+          </tr>
+          <tr>
+            <td class="gl1c glcat"><div class="cn ct9" onclick="document.location='https://e-hentai.org/non-h'">Non-H</div></td>
+            <td class="gl2c"><div class="glthumb"><div><img data-src="https://ehgt.org/w/01/nonh.webp" /></div></div></td>
+            <td class="gl3c glname"><a href="https://e-hentai.org/g/5000003/abcdef0125/"><div class="glink">Non-H Sample</div></a></td>
+          </tr>
+        </table>
+        """
+
+        let parsed = EHHTMLParser.parseCatalog(html: html)
+        #expect(parsed.galleries.count == 3)
+        #expect(parsed.galleries[0].category == .western)
+        #expect(parsed.galleries[1].category == .misc)
+        #expect(parsed.galleries[2].category == .nonH)
+
+        let excludeMiscAndNonH = SearchFilter(includedCategories: Set(GalleryCategory.allCases).subtracting([.misc, .nonH]))
+        #expect(GalleryCategory.excludedMask(for: excludeMiscAndNonH.includedCategories) == 257)
+        #expect(excludeMiscAndNonH.matches(parsed.galleries[0]) == true)
+        #expect(excludeMiscAndNonH.matches(parsed.galleries[1]) == false)
+        #expect(excludeMiscAndNonH.matches(parsed.galleries[2]) == false)
+
+        let service = EHLiveService(credentialStore: InMemoryCredentialStore())
+        let excludeURL = try await service.buildCatalogURL(host: "e-hentai.org", source: .latest, filter: excludeMiscAndNonH, toplistTimeframe: .allTime, cursor: nil)
+        #expect(URLComponents(url: excludeURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "f_cats" })?.value == "257")
+
+        let onlyMiscURL = try await service.buildCatalogURL(host: "e-hentai.org", source: .latest, filter: SearchFilter(includedCategories: [.misc]), toplistTimeframe: .allTime, cursor: nil)
+        #expect(URLComponents(url: onlyMiscURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "f_cats" })?.value == "1022")
+
+        let onlyNonHURL = try await service.buildCatalogURL(host: "e-hentai.org", source: .latest, filter: SearchFilter(includedCategories: [.nonH]), toplistTimeframe: .allTime, cursor: nil)
+        #expect(URLComponents(url: onlyNonHURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "f_cats" })?.value == "767")
+
+        let allCatsURL = try await service.buildCatalogURL(host: "e-hentai.org", source: .latest, filter: SearchFilter(), toplistTimeframe: .allTime, cursor: nil)
+        #expect(URLComponents(url: allCatsURL, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "f_cats" })?.value == "0")
+    }
+
+    @Test("Security & protocol hardening: cookie host/value boundaries, JSON redaction, path containment, archive #continue, comments, MyTags, and form encoding")
+    func fullReviewRegressionSuite() async throws {
+        // 1. Cookie host boundary rejects suffix spoofing (`evil-e-hentai.org`) and non-HTTPS
+        let creds = EHSessionCredentials(memberID: "12345", passHash: "abc123def456", igneous: "validig", username: "u", host: "e-hentai.org")
+        #expect(EHLiveService.isPermittedCookieHost(url: URL(string: "https://e-hentai.org/")!, credentials: creds) == true)
+        #expect(EHLiveService.isPermittedCookieHost(url: URL(string: "https://api.e-hentai.org/api.php")!, credentials: creds) == true)
+        #expect(EHLiveService.isPermittedCookieHost(url: URL(string: "https://evil-e-hentai.org/")!, credentials: creds) == false)
+        #expect(EHLiveService.isPermittedCookieHost(url: URL(string: "http://e-hentai.org/")!, credentials: creds) == false)
+
+        // Cookie injection rejected
+        let injected = EHSessionCredentials(memberID: "12345", passHash: "abc; nw=1", username: "u", host: "e-hentai.org")
+        #expect(throws: ComicServiceError.self) {
+            try injected.validate()
+        }
+
+        // 2. JSON & apikey redaction + EHPageCache disk sanitization
+        let jsonLog = #"{"apikey":"secret_key_999","ipb_pass_hash":"deadbeef0011","apiuid":424242}"#
+        let redacted = LogRedactor.redact(jsonLog)
+        #expect(!redacted.contains("secret_key_999"))
+        #expect(!redacted.contains("deadbeef0011"))
+        #expect(!redacted.contains("424242"))
+
+        let strippedHTML = EHPageCache.stripSensitiveTokens(from: #"var apiuid = 99999; var apikey = "supersecretkey";"#)
+        #expect(!strippedHTML.contains("supersecretkey"))
+        #expect(!strippedHTML.contains("99999"))
+
+        // 3. Path traversal & legacy snapshot decoding
+        #expect(OfflineDownloadEngine.isValidGalleryID("4372585") == true)
+        #expect(OfflineDownloadEngine.isValidGalleryID("../escape") == false)
+        #expect(OfflineDownloadEngine.isValidGalleryID("foo/bar") == false)
+        #expect(OfflineDownloadEngine.isValidGalleryID("..") == false)
+
+        let minimalLegacySnapshot = Data(#"{"schemaVersion":1,"searchHistory":["blue archive"]}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PersistedLibrarySnapshot.self, from: minimalLegacySnapshot)
+        #expect(decodedLegacy.searchHistory == ["blue archive"])
+        #expect(decodedLegacy.favorites.isEmpty)
+
+        // 4. Archive #continue URL appends start=1, detects insufficient funds
+        let continueHTML = #"<p id="continue"><a href="https://hath.example.org/archive/1234/abc/test">Click Here To Start Downloading</a></p>"#
+        let archURL = EHHTMLParser.parseArchiveDownloadRedirectURL(html: continueHTML)
+        #expect(archURL?.absoluteString == "https://hath.example.org/archive/1234/abc/test?start=1")
+        let fundsErrHTML = "<p>You do not have enough funds to download this archive.</p>"
+        if case .rejected = EHHTMLParser.parseArchivePostResponse(html: fundsErrHTML) {
+            // Expected
+        } else {
+            Issue.record("Expected .rejected for insufficient funds")
+        }
+
+        // 5. unext cursor + relative fullimg.php + host-preserving parseGalleryURL + API endpoint
+        let unextHTML = #"<a id="unext" href="https://e-hentai.org/?next=555123">Next</a>"#
+        #expect(EHHTMLParser.parseCatalog(html: unextHTML).nextCursor == "555123")
+
+        let relFullImgHTML = #"<img id="img" src="https://img.example.org/p.jpg" /><a href="/fullimg.php?gid=1&amp;page=1&amp;key=xyz">Download original</a>"#
+        let singleInfo = try EHHTMLParser.parseSinglePageInfo(html: relFullImgHTML, pageURL: URL(string: "https://e-hentai.org/s/abc/1-1"))
+        #expect(singleInfo.originalImageURL?.absoluteString == "https://e-hentai.org/fullimg.php?gid=1&page=1&key=xyz")
+
+        let exRef = EHHTMLParser.parseGalleryURL("https://exhentai.org/g/123456/abcdef0123/")
+        #expect(exRef?.host == "exhentai.org")
+        #expect(EHHTMLParser.parseGalleryURL("junk https://e-hentai.org/g/123456/abcdef0123/ trailing") == nil)
+        #expect(EHLiveService.apiEndpointURL(for: "e-hentai.org")?.absoluteString == "https://api.e-hentai.org/api.php")
+        #expect(EHLiveService.apiEndpointURL(for: "exhentai.org")?.absoluteString == "https://exhentai.org/api.php")
+
+        // 6. Comment with `by:`, nested <div>, Edit link, downvote check & MyTags skipping usertag_0
+        let nestedCommentHTML = """
+        <h1 id="gn">Test Gallery</h1>
+        <div class="c1">
+          <div class="c2">
+            <div class="c3">Posted on 02 December 2026, 10:00 by: <a href="#">alice_reviewer</a></div>
+            <div class="c4"><a href="#" onclick="return edit_comment(888)">Edit</a> <a id="comment_vote_up_888" href="#">+</a> <a id="comment_vote_down_888" style="color:blue" href="#">-</a></div>
+            <div class="c5"><span id="comment_score_888">-2</span></div>
+          </div>
+          <div class="c6" id="comment_888"><div class="inner">First paragraph</div><div>Second paragraph</div></div>
+          <div class="c7">Last edited</div>
+        </div>
+        """
+        let parsedNested = EHHTMLParser.parseDetailPage(html: nestedCommentHTML, galleryID: "123")
+        #expect(parsedNested.comments.count == 1)
+        #expect(parsedNested.comments[0].author == "alice_reviewer")
+        #expect(parsedNested.comments[0].isEditable == true)
+        #expect(parsedNested.comments[0].voteState == -1)
+        #expect(parsedNested.comments[0].body.contains("Second paragraph"))
+
+        let myTagsHTML = """
+        <div id="usertag_0"><div title="template:ignore"></div></div>
+        <div id="usertag_42"><div title="female:glasses"></div><input checked id="tagwatch_42" /><input id="taghide_42" /><input value="25" id="tagweight_42" /></div>
+        """
+        let parsedMyTags = EHHTMLParser.parseMyTagsPage(html: myTagsHTML)
+        #expect(parsedMyTags.entries.count == 1)
+        #expect(parsedMyTags.entries[0].tagID == 42)
+        #expect(parsedMyTags.entries[0].isWatched == true)
+        #expect(parsedMyTags.entries[0].weight == 25)
+
+        // 7. Form encoding preserves literal `+` & raster validation rejects HTML
+        let formStr = String(decoding: EHLiveService.encodeFormBody([("favnote", "a+b c")]), as: UTF8.self)
+        #expect(formStr == "favnote=a%2Bb+c")
+        #expect(EHLiveService.isValidRasterImageData(Data("<html><body>200 error</body></html>".utf8)) == false)
+        #expect(EHLiveService.isValidRasterImageData(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])) == true)
     }
 
     @Test("Opt-in read-only live Non-H catalog -> detail -> page image smoke check (EH_LIVE_SMOKE=1)")

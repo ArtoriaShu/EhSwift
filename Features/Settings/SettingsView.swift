@@ -49,6 +49,7 @@ public struct SettingsView: View {
     @State private var showBackupExporter: Bool = false
     @State private var showBackupImporter: Bool = false
     @State private var showFeedOrderSheet: Bool = false
+    @State private var currentAlternateIconName: String? = UIApplication.shared.alternateIconName
     @State private var isProcessingBackup: Bool = false
     @State private var diagnosticLogShareItem: DiagnosticLogShareItem? = nil
 
@@ -277,6 +278,34 @@ public struct SettingsView: View {
             ) {
                 ForEach(AppAppearance.allCases) { appearance in
                     Text(localizedAppearance(appearance)).tag(appearance)
+                }
+            }
+
+            NavigationLink {
+                AppIconPickerView(
+                    l10n: l10n,
+                    selectedIconName: $currentAlternateIconName,
+                    onError: { message in
+                        ComicHaptics.warning()
+                        store.showToast(message)
+                    }
+                )
+            } label: {
+                let currentOption = EhAppIconOption.matching(alternateIconName: currentAlternateIconName)
+                HStack(spacing: 12) {
+                    Text(l10n.t(en: "App Icon", zhHans: "应用图标", zhHant: "應用程式圖示", ja: "アプリアイコン"))
+                    Spacer()
+                    Text(currentOption.title(l10n: l10n))
+                        .foregroundStyle(.secondary)
+                    Image(currentOption.previewAssetName)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        )
                 }
             }
 
@@ -1029,6 +1058,17 @@ public struct SettingsView: View {
             Toggle(isOn: Binding(
                 get: { store.settings.appLockEnabled },
                 set: { value in
+                    if value && !store.canAuthenticateDeviceOwner() {
+                        store.showToast(
+                            l10n.t(
+                                en: "Enable Face ID, Touch ID, or a device passcode in iOS Settings before turning on App Lock.",
+                                zhHans: "请先在系统设置中启用面容 ID、触控 ID 或设备密码，再开启应用锁。",
+                                zhHant: "請先在系統設定中啟用 Face ID、Touch ID 或裝置密碼，再開啟應用程式鎖。",
+                                ja: "アプリロックを有効にする前に、設定で Face ID・Touch ID またはパスコードを設定してください。"
+                            )
+                        )
+                        return
+                    }
                     Task { await store.updateSettings { $0.appLockEnabled = value } }
                 }
             )) {
@@ -1372,6 +1412,169 @@ public struct SettingsView: View {
             l10n.t(en: "24 Hours", zhHans: "24 小时", zhHant: "24 小時", ja: "24時間")
         default:
             "\(minutes) min"
+        }
+    }
+}
+
+// MARK: - App Icon Picker (Supports Light / Dark / Tinted Alternate Icons)
+
+private enum EhAppIconOption: String, CaseIterable, Identifiable {
+    case parchment
+    case swiftBlue
+    case liquidGlass
+    case crimsonNight
+
+    var id: String { rawValue }
+
+    var alternateIconName: String? {
+        switch self {
+        case .parchment: nil
+        case .swiftBlue: "AppIconSwiftBlue"
+        case .liquidGlass: "AppIconLiquidGlass"
+        case .crimsonNight: "AppIconCrimsonNight"
+        }
+    }
+
+    var previewAssetName: String {
+        switch self {
+        case .parchment: "IconPreviewParchment"
+        case .swiftBlue: "IconPreviewSwiftBlue"
+        case .liquidGlass: "IconPreviewLiquidGlass"
+        case .crimsonNight: "IconPreviewCrimsonNight"
+        }
+    }
+
+    static func matching(alternateIconName: String?) -> EhAppIconOption {
+        allCases.first { $0.alternateIconName == alternateIconName } ?? .parchment
+    }
+
+    func title(l10n: L10n) -> String {
+        switch self {
+        case .parchment:
+            l10n.t(en: "Parchment Panda", zhHans: "表/里藏书熊猫", zhHant: "表/裡藏書熊貓", ja: "クラシックパンダ")
+        case .swiftBlue:
+            l10n.t(en: "Swift Indigo", zhHans: "流体蓝紫熊猫", zhHant: "流體藍紫熊貓", ja: "スウィフトインディゴ")
+        case .liquidGlass:
+            l10n.t(en: "Liquid Glass", zhHans: "液态玻璃分镜", zhHant: "液態玻璃分鏡", ja: "リキッドグラス")
+        case .crimsonNight:
+            l10n.t(en: "Crimson Night", zhHans: "暖红夜读熊猫", zhHant: "暖紅夜讀熊貓", ja: "クリムゾンナイト")
+        }
+    }
+
+    func subtitle(l10n: L10n) -> String {
+        switch self {
+        case .parchment:
+            l10n.t(
+                en: "Warm parchment in Light, charcoal violet in Dark",
+                zhHans: "浅色表站暖纸 · 深色里站炭黑紫点（默认）",
+                zhHant: "淺色表站暖紙 · 深色裡站炭黑紫點（預設）",
+                ja: "ライトは暖紙・ダークはチャコール＆パープル"
+            )
+        case .swiftBlue:
+            l10n.t(
+                en: "Fluid indigo & violet open manga spread",
+                zhHans: "清透蓝紫渐变与流体翻页",
+                zhHant: "清透藍紫漸層與流體翻頁",
+                ja: "インディゴとバイオレットの見開きページ"
+            )
+        case .liquidGlass:
+            l10n.t(
+                en: "Translucent glass comic panel grid",
+                zhHans: "半透明液态玻璃漫画分镜格",
+                zhHant: "半透明液態玻璃漫畫分鏡格",
+                ja: "半透明ガラスのコミックコマ割り"
+            )
+        case .crimsonNight:
+            l10n.t(
+                en: "Crimson hardcover with warm night reading glow",
+                zhHans: "绯红精装漫画本 · 深色暖灯夜读微光",
+                zhHant: "緋紅精裝漫畫本 · 深色暖燈夜讀微光",
+                ja: "深紅ハードカバーと温かい夜読ライト"
+            )
+        }
+    }
+}
+
+private struct AppIconPickerView: View {
+    let l10n: L10n
+    @Binding var selectedIconName: String?
+    let onError: (String) -> Void
+
+    @State private var isUpdating = false
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(EhAppIconOption.allCases) { option in
+                    let isSelected = option.alternateIconName == selectedIconName
+                    Button {
+                        apply(option)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image(option.previewAssetName)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                                )
+                                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(option.title(l10n: l10n))
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Text(option.subtitle(l10n: l10n))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .disabled(isUpdating)
+                }
+            } footer: {
+                Text(
+                    l10n.t(
+                        en: "All icons automatically adapt to iOS Light, Dark, and Tinted Home Screen appearances.",
+                        zhHans: "所有图标均已原生适配 iOS 浅色、深色与单色着色主屏幕模式。",
+                        zhHant: "所有圖示均已原生適配 iOS 淺色、深色與單色著色主畫面模式。",
+                        ja: "すべてのアイコンは iOS のライト・ダーク・ティント表示に自動対応します。"
+                    )
+                )
+            }
+        }
+        .navigationTitle(l10n.t(en: "App Icon", zhHans: "应用图标", zhHant: "應用程式圖示", ja: "アプリアイコン"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            selectedIconName = UIApplication.shared.alternateIconName
+        }
+    }
+
+    private func apply(_ option: EhAppIconOption) {
+        guard UIApplication.shared.supportsAlternateIcons else { return }
+        guard option.alternateIconName != selectedIconName else { return }
+        isUpdating = true
+        ComicHaptics.selection()
+        Task { @MainActor in
+            defer { isUpdating = false }
+            do {
+                try await UIApplication.shared.setAlternateIconName(option.alternateIconName)
+                selectedIconName = UIApplication.shared.alternateIconName
+                ComicHaptics.success()
+            } catch {
+                onError(LogRedactor.redact(error.localizedDescription))
+            }
         }
     }
 }

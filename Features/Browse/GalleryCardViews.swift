@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Reusable Gallery Cards (Strict Aspect Framing for Real & Mock Covers)
 
 public struct GalleryCardContent: View {
+    @Environment(\.appL10n) private var l10n
     let gallery: GallerySummary
     let density: BrowseDensity
     let showSubtitle: Bool
@@ -75,7 +76,7 @@ public struct GalleryCardContent: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text(gallery.category.displayName)
+                    Text(l10n.categoryTitle(gallery.category))
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -188,7 +189,7 @@ public struct GalleryCardContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack {
-                Text(gallery.category.displayName)
+                Text(l10n.categoryTitle(gallery.category))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color.categoryAccent(for: gallery.category))
                 Spacer()
@@ -199,7 +200,7 @@ public struct GalleryCardContent: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(gallery.title), \(gallery.category.displayName)")
+        .accessibilityLabel("\(gallery.title), \(l10n.categoryTitle(gallery.category))")
     }
 
     @ViewBuilder
@@ -294,6 +295,7 @@ public struct GalleryCardContent: View {
 }
 
 public struct GalleryContextMenuPreview: View {
+    @Environment(\.appL10n) private var l10n
     let gallery: GallerySummary
     let progress: ReadingProgress?
 
@@ -312,13 +314,27 @@ public struct GalleryContextMenuPreview: View {
                 .frame(width: 240, alignment: .leading)
 
             HStack {
-                Text(gallery.category.displayName)
+                Text(l10n.categoryTitle(gallery.category))
                 Spacer()
                 if let progress, progress.currentPageIndex > 0 {
-                    Text("Resume p. \(progress.currentPageIndex + 1)/\(gallery.pageCount)")
-                        .foregroundStyle(.tint)
+                    Text(
+                        l10n.t(
+                            en: "Resume p. \(progress.currentPageIndex + 1)/\(gallery.pageCount)",
+                            zhHans: "继续第 \(progress.currentPageIndex + 1)/\(gallery.pageCount) 页",
+                            zhHant: "繼續第 \(progress.currentPageIndex + 1)/\(gallery.pageCount) 頁",
+                            ja: "\(progress.currentPageIndex + 1)/\(gallery.pageCount) ページから再開"
+                        )
+                    )
+                    .foregroundStyle(.tint)
                 } else {
-                    Text("\(gallery.pageCount) pages")
+                    Text(
+                        l10n.t(
+                            en: "\(gallery.pageCount) pages",
+                            zhHans: "共 \(gallery.pageCount) 页",
+                            zhHant: "共 \(gallery.pageCount) 頁",
+                            ja: "\(gallery.pageCount) ページ"
+                        )
+                    )
                 }
             }
             .font(.caption.monospacedDigit())

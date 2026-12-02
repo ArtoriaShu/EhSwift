@@ -17,6 +17,7 @@ public struct AccountWebSignInSheet: View {
     private static let loginURL = URL(string: "https://forums.e-hentai.org/index.php?act=Login")!
     private static let exHentaiURL = URL(string: "https://exhentai.org/")!
 
+    public let l10n: L10n
     public let onSignedIn: @MainActor (_ memberID: String, _ passHash: String, _ igneous: String?, _ host: String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -35,9 +36,11 @@ public struct AccountWebSignInSheet: View {
 
     public init(
         initialTargetHost: String = "e-hentai.org",
+        l10n: L10n = L10n(language: .system),
         onSignedIn: @escaping @MainActor (_ memberID: String, _ passHash: String, _ igneous: String?, _ host: String) -> Void
     ) {
         self._targetHost = State(initialValue: initialTargetHost)
+        self.l10n = l10n
         self.onSignedIn = onSignedIn
     }
 
@@ -74,7 +77,12 @@ public struct AccountWebSignInSheet: View {
                             if targetHost == "exhentai.org", !hasValidExHentaiIgneous {
                                 if saveImmediatelyOnNextInspection {
                                     saveImmediatelyOnNextInspection = false
-                                    statusMessage = "ExHentai requires a valid igneous cookie. Tap \"Continue to ExHentai\" above with an authorized account, or switch Target Site to E-Hentai."
+                                    statusMessage = l10n.t(
+                                        en: "ExHentai requires a valid igneous cookie. Tap \"Continue to ExHentai\" above with an authorized account, or switch Target Site to E-Hentai.",
+                                        zhHans: "访问 ExHentai 需要有效的 igneous Cookie。请先点击上方「前往 ExHentai 验证」，或切换目标站点为 E-Hentai。",
+                                        zhHant: "存取 ExHentai 需要有效的 igneous Cookie。請先點擊上方「前往 ExHentai 驗證」，或切換目標站點為 E-Hentai。",
+                                        ja: "ExHentai には有効な igneous Cookie が必要です。上の「ExHentai へ進む」をタップするか、E-Hentai に切り替えてください。"
+                                    )
                                     ComicHaptics.warning()
                                 }
                             } else {
@@ -86,24 +94,33 @@ public struct AccountWebSignInSheet: View {
                             }
                         } else if wasManualCheck {
                             saveImmediatelyOnNextInspection = false
-                            statusMessage = "Complete sign-in in the page below first so session cookies are issued."
+                            statusMessage = l10n.t(
+                                en: "Complete sign-in in the page below first so session cookies are issued.",
+                                zhHans: "请先在下方网页中完成登录，等待会话 Cookie 下发后再保存。",
+                                zhHant: "請先在下方網頁中完成登入，等待連線 Cookie 下發後再儲存。",
+                                ja: "下のページでサインインを完了し、セッション Cookie が発行されてから保存してください。"
+                            )
                             ComicHaptics.warning()
                         }
                     }
                 )
                 .ignoresSafeArea(edges: .bottom)
             }
-            .navigationTitle(targetHost == "exhentai.org" ? "Sign In (ExHentai)" : "Sign In (E-Hentai)")
+            .navigationTitle(
+                targetHost == "exhentai.org"
+                    ? l10n.t(en: "Sign In (ExHentai)", zhHans: "登录 ExHentai", zhHant: "登入 ExHentai", ja: "サインイン (ExHentai)")
+                    : l10n.t(en: "Sign In (E-Hentai)", zhHans: "登录 E-Hentai", zhHant: "登入 E-Hentai", ja: "サインイン (E-Hentai)")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
+                    Button(l10n.cancel) {
                         clearTransientState()
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save Session") {
+                    Button(l10n.t(en: "Save Session", zhHans: "保存会话", zhHant: "儲存連線", ja: "セッション保存")) {
                         handleSaveTapped()
                     }
                     .fontWeight(.semibold)
@@ -119,9 +136,9 @@ public struct AccountWebSignInSheet: View {
 
     private var addressAndStatusHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Target Site", selection: $targetHost) {
-                Text("E-Hentai (表站)").tag("e-hentai.org")
-                Text("ExHentai (里站)").tag("exhentai.org")
+            Picker(l10n.t(en: "Target Site", zhHans: "目标站点", zhHant: "目標站點", ja: "対象サイト"), selection: $targetHost) {
+                Text(l10n.t(en: "E-Hentai", zhHans: "E-Hentai（表站）", zhHant: "E-Hentai（表站）", ja: "E-Hentai（表）")).tag("e-hentai.org")
+                Text(l10n.t(en: "ExHentai", zhHans: "ExHentai（里站）", zhHant: "ExHentai（裡站）", ja: "ExHentai（裏）")).tag("exhentai.org")
             }
             .pickerStyle(.segmented)
 
@@ -142,7 +159,7 @@ public struct AccountWebSignInSheet: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("Loading sign-in page")
+                        .accessibilityLabel(l10n.t(en: "Loading sign-in page", zhHans: "正在加载登录页面", zhHant: "正在載入登入頁面", ja: "ログインページを読み込み中"))
                 } else {
                     Button {
                         pageError = nil
@@ -152,25 +169,35 @@ public struct AccountWebSignInSheet: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.caption.weight(.semibold))
                     }
-                    .accessibilityLabel("Reload sign-in page")
+                    .accessibilityLabel(l10n.refresh)
                 }
             }
 
             if targetHost == "exhentai.org", detectedSession != nil, !hasValidExHentaiIgneous {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Forum sign-in detected. Tap below to open https://exhentai.org visibly so ExHentai can issue your account's igneous cookie.")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        l10n.t(
+                            en: "Forum sign-in detected. Tap below to open https://exhentai.org visibly so ExHentai can issue your account's igneous cookie.",
+                            zhHans: "已检测到论坛登录状态。请点击下方按钮打开 https://exhentai.org，以便获取当前账号的 igneous Cookie。",
+                            zhHant: "已偵測到論壇登入狀態。請點擊下方按鈕開啟 https://exhentai.org，以便取得目前帳號的 igneous Cookie。",
+                            ja: "フォーラムのログインを検出しました。下のボタンで https://exhentai.org を開き、igneous Cookie を取得してください。"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Button {
                         statusMessage = nil
                         navigateURL = Self.exHentaiURL
                         navigateToken &+= 1
                     } label: {
-                        Label("Continue to ExHentai (Verify Access)", systemImage: "arrow.right.circle.fill")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        Label(
+                            l10n.t(en: "Continue to ExHentai (Verify Access)", zhHans: "前往 ExHentai 验证访问权限", zhHant: "前往 ExHentai 驗證存取權限", ja: "ExHentai へ進む（権限確認）"),
+                            systemImage: "arrow.right.circle.fill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -182,12 +209,24 @@ public struct AccountWebSignInSheet: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(.green)
-                    Text(targetHost == "exhentai.org"
-                         ? "ExHentai session (igneous) verified. Tap Save Session to store in Keychain."
-                         : "E-Hentai session detected. Tap Save Session to store in Keychain.")
-                        .font(.caption)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        targetHost == "exhentai.org"
+                            ? l10n.t(
+                                en: "ExHentai session (igneous) verified. Tap Save Session to store in Keychain.",
+                                zhHans: "已验证 ExHentai 会话 (igneous)，点击右上角「保存会话」即可存入钥匙串。",
+                                zhHant: "已驗證 ExHentai 連線 (igneous)，點擊右上角「儲存連線」即可存入鑰匙圈。",
+                                ja: "ExHentai セッション (igneous) を確認しました。「セッション保存」をタップしてください。"
+                            )
+                            : l10n.t(
+                                en: "E-Hentai session detected. Tap Save Session to store in Keychain.",
+                                zhHans: "已检测到 E-Hentai 登录会话，点击右上角「保存会话」即可存入钥匙串。",
+                                zhHant: "已偵測到 E-Hentai 登入連線，點擊右上角「儲存連線」即可存入鑰匙圈。",
+                                ja: "E-Hentai セッションを検出しました。「セッション保存」をタップしてください。"
+                            )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -220,10 +259,17 @@ public struct AccountWebSignInSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             } else {
-                Text("Private non-persistent session. Sign in normally below; no Safari cookies are shared and no automated scripts are injected.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(
+                    l10n.t(
+                        en: "Private non-persistent session. Sign in normally below; no Safari cookies are shared and no automated scripts are injected.",
+                        zhHans: "采用独立隐私会话，请在下方正常登录。本页面不共享 Safari Cookie，也不注入任何脚本。",
+                        zhHant: "採用獨立隱私連線，請在下方正常登入。本頁面不共享 Safari Cookie，也不注入任何腳本。",
+                        ja: "一時的なプライベートセッションです。Safari の Cookie は共有されず、スクリプト注入も行われません。"
+                    )
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 14)
@@ -349,7 +395,7 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
             self.onCookiesEvaluated = onCookiesEvaluated
         }
 
-        // Enforce HTTPS-only navigation
+        // Enforce HTTPS-only navigation restricted to official E-Hentai / ExHentai domains
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
@@ -358,10 +404,17 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
                 return .cancel
             }
             let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "https" || scheme == "about" {
+            if scheme == "about" {
                 return .allow
             }
-            return .cancel
+            guard scheme == "https", let host = url.host?.lowercased() else {
+                return .cancel
+            }
+            let allowedRoots = ["e-hentai.org", "exhentai.org"]
+            let isOfficial = allowedRoots.contains { root in
+                host == root || host.hasSuffix(".\(root)")
+            }
+            return isOfficial ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

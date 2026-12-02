@@ -71,6 +71,8 @@ public final class AppStore {
     public var searchFilter: SearchFilter = SearchFilter()
     public var browseState: LoadState<[GallerySummary]> = .idle
     public var nextCursor: String?
+    public var activeImageSearchNextURL: URL?
+    public var isImageSearchActive: Bool = false
     public var isLoadingMore: Bool = false
     public var totalResultCount: Int = 0
 
@@ -105,6 +107,8 @@ public final class AppStore {
     public var isAppLocked: Bool = false
     public var isDownloadQuotaTripped: Bool = false
     public var isOnCellularNetwork: Bool = false
+    public var pendingCellularActionTitle: String? = nil
+    private var pendingCellularAction: (() async -> Void)? = nil
     private let networkMonitor = NWPathMonitor()
 
     public var l10n: L10n {
@@ -167,14 +171,15 @@ public final class AppStore {
             return copy
         }
 
-        // Seed initial mock favorites only on very first launch in mock mode
-        if snapshot.favorites.isEmpty && snapshot.history.isEmpty && settings.serviceMode == .mockSanitized {
+        // Seed initial mock favorites only once on true first launch in mock mode
+        if !snapshot.didSeedMockFavorites && snapshot.favorites.isEmpty && snapshot.history.isEmpty && settings.serviceMode == .mockSanitized {
             let catalog = await mockService.allCatalogGalleries()
             for gallery in catalog {
                 if let initialSlot = gallery.initialFavoriteCategory {
                     try? await libraryStore.setFavorite(gallery: gallery, categoryIndex: initialSlot)
                 }
             }
+            try? await libraryStore.markMockFavoritesSeeded()
             applySnapshot(await libraryStore.currentSnapshot())
         }
 
@@ -220,10 +225,12 @@ public final class AppStore {
         if reset {
             browseTask?.cancel()
             nextCursor = nil
+            activeImageSearchNextURL = nil
+            isImageSearchActive = false
             isLoadingMore = false
             browseState = .loading
         } else {
-            guard nextCursor != nil, !isLoadingMore else { return }
+            guard (nextCursor != nil || activeImageSearchNextURL != nil), !isLoadingMore else { return }
             isLoadingMore = true
         }
 
@@ -231,22 +238,31 @@ public final class AppStore {
         let currentFilter = searchFilter
         let currentTimeframe = toplistTimeframe
         let cursor = reset ? nil : nextCursor
+        let imageNextURL = reset ? nil : activeImageSearchNextURL
         let rules = blockRules
         let service = activeService
 
         let task = Task {
             do {
-                let page = try await service.fetchGalleries(
-                    source: currentSource,
-                    filter: currentFilter,
-                    toplistTimeframe: currentTimeframe,
-                    cursor: cursor,
-                    pageSize: 10,
-                    blockRules: rules
-                )
+                let page: GalleryPageResult
+                var nextImageURL: URL? = nil
+                if let imageNextURL {
+                    let cont = try await self.liveService.fetchCatalogContinuation(url: imageNextURL, blockRules: rules)
+                    page = cont.page
+                    nextImageURL = cont.nextPageURL
+                } else {
+                    page = try await service.fetchGalleries(
+                        source: currentSource,
+                        filter: currentFilter,
+                        toplistTimeframe: currentTimeframe,
+                        cursor: cursor,
+                        pageSize: 10,
+                        blockRules: rules
+                    )
+                }
                 guard !Task.isCancelled else { return }
 
-                let combined: [GallerySummary]
+                var combined: [GallerySummary]
                 if reset {
                     combined = page.items
                 } else {
@@ -255,14 +271,30 @@ public final class AppStore {
                     existing.append(contentsOf: page.items.filter { !seen.contains($0.id) })
                     combined = existing
                 }
+                if !reset && currentFilter.sortOption != .newest {
+                    combined = currentFilter.applySort(to: combined, preserveDefaultOrder: true)
+                }
 
                 self.nextCursor = page.nextCursor
+                if imageNextURL != nil {
+                    self.activeImageSearchNextURL = nextImageURL
+                }
                 self.totalResultCount = page.totalCount
                 self.isLoadingMore = false
                 if combined.isEmpty {
                     let msg = currentSource == .watched
-                        ? "No galleries match your watched tags and active filters."
-                        : "No galleries match the current search and filters."
+                        ? l10n.t(
+                            en: "No galleries match your watched tags and active filters.",
+                            zhHans: "没有符合当前关注标签和筛选条件的画廊。",
+                            zhHant: "沒有符合目前關注標籤與篩選條件的畫廊。",
+                            ja: "ウォッチタグと現在のフィルターに一致するギャラリーはありません。"
+                        )
+                        : l10n.t(
+                            en: "No galleries match the current search and filters.",
+                            zhHans: "没有符合当前搜索和筛选条件的画廊。",
+                            zhHant: "沒有符合目前搜尋與篩選條件的畫廊。",
+                            ja: "現在の検索・フィルター条件に一致するギャラリーはありません。"
+                        )
                     self.browseState = .empty(msg)
                 } else {
                     self.browseState = .loaded(combined)
@@ -276,7 +308,7 @@ public final class AppStore {
                 if reset {
                     self.browseState = .failed(error)
                 } else {
-                    self.showToast(error.localizedDescription)
+                    self.showToast(l10n.serviceErrorMessage(error))
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -292,6 +324,9 @@ public final class AppStore {
 
     public func applyTagSearch(_ tag: ComicTag) async {
         searchFilter.keyword = tag.queryToken
+        if feedSource == .popular || feedSource == .toplist {
+            feedSource = .latest
+        }
         try? await libraryStore.recordSearchQuery(tag.queryToken)
         self.searchHistory = await libraryStore.currentSnapshot().searchHistory
         browseNavigationPath.removeAll()
@@ -302,6 +337,9 @@ public final class AppStore {
     public func submitSearchQuery(_ query: String, navigateToBrowse: Bool = false) async {
         searchFilter.keyword = query
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if feedSource == .popular || feedSource == .toplist {
+                feedSource = .latest
+            }
             try? await libraryStore.recordSearchQuery(query)
             self.searchHistory = await libraryStore.currentSnapshot().searchHistory
         }
@@ -322,17 +360,29 @@ public final class AppStore {
         self.searchHistory = await libraryStore.currentSnapshot().searchHistory
     }
 
-    public func saveCurrentAsQuickSearch(name: String, filter: SearchFilter? = nil) async {
+    public func saveCurrentAsQuickSearch(name: String, filter: SearchFilter? = nil, feedSource scope: FeedSource? = nil) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let item = SavedQuickSearch(name: trimmed, filter: filter ?? searchFilter)
+        let item = SavedQuickSearch(name: trimmed, filter: filter ?? searchFilter, feedSource: scope ?? feedSource)
         try? await libraryStore.saveQuickSearch(item)
         self.quickSearches = await libraryStore.currentSnapshot().quickSearches
-        showToast("Saved quick search \"\(trimmed)\"")
+        showToast(
+            l10n.t(
+                en: "Saved quick search \"\(trimmed)\"",
+                zhHans: "已保存快捷搜索「\(trimmed)」",
+                zhHant: "已儲存快捷搜尋「\(trimmed)」",
+                ja: "クイック検索「\(trimmed)」を保存しました"
+            )
+        )
     }
 
     public func applyQuickSearch(_ quickSearch: SavedQuickSearch) async {
         self.searchFilter = quickSearch.filter
+        if let savedSource = quickSearch.feedSource {
+            self.feedSource = savedSource
+        } else if feedSource == .popular || feedSource == .toplist {
+            self.feedSource = .latest
+        }
         self.selectedDestination = .browse
         await loadBrowse(reset: true)
     }
@@ -347,7 +397,14 @@ public final class AppStore {
         try? await libraryStore.upsertBlockRule(rule)
         self.blockRules = await libraryStore.currentSnapshot().blockRules
         await loadBrowse(reset: true)
-        showToast("Added filter rule for \(pattern)")
+        showToast(
+            l10n.t(
+                en: "Added filter rule for \(pattern)",
+                zhHans: "已添加屏蔽规则：\(pattern)",
+                zhHant: "已新增封鎖規則：\(pattern)",
+                ja: "ブロックルールを追加しました: \(pattern)"
+            )
+        )
     }
 
     public func toggleBlockRule(_ rule: ContentBlockRule) async {
@@ -426,7 +483,7 @@ public final class AppStore {
         let snap = await libraryStore.currentSnapshot()
         self.history = snap.history
         self.readingProgress = snap.readingProgress
-        showToast("Reading history cleared")
+        showToast(l10n.t(en: "Reading history cleared", zhHans: "已清空阅读历史", zhHant: "已清空閱讀歷史", ja: "閲覧履歴を消去しました"))
     }
 
     // MARK: - Favorites
@@ -434,41 +491,74 @@ public final class AppStore {
     public func toggleFavorite(gallery: GallerySummary, categoryIndex: Int = 0) async {
         if favorites[gallery.id] != nil {
             try? await libraryStore.removeFavorite(galleryID: gallery.id)
-            showToast("Removed from Favorites")
+            showToast(l10n.t(en: "Removed from Favorites", zhHans: "已取消收藏", zhHant: "已取消收藏", ja: "お気に入りから削除しました"))
         } else {
             try? await libraryStore.setFavorite(gallery: gallery, categoryIndex: categoryIndex)
             let name = favoriteCategoryName(for: categoryIndex)
-            showToast("Saved to \(name) (Local)")
+            showToast(
+                l10n.t(
+                    en: "Saved to \(name) (Local)",
+                    zhHans: "已保存到本地「\(name)」",
+                    zhHant: "已儲存到本機「\(name)」",
+                    ja: "ローカル「\(name)」に保存しました"
+                )
+            )
         }
         self.favorites = await libraryStore.currentSnapshot().favorites
         ComicHaptics.success()
     }
 
-    public func setFavorite(gallery: GallerySummary, categoryIndex: Int, note: String = "") async {
+    public func setFavorite(gallery: GallerySummary, categoryIndex: Int, note: String? = nil) async {
         try? await libraryStore.setFavorite(gallery: gallery, categoryIndex: categoryIndex, note: note)
         self.favorites = await libraryStore.currentSnapshot().favorites
         ComicHaptics.success()
-        showToast("Saved to \(favoriteCategoryName(for: categoryIndex))")
+        let name = favoriteCategoryName(for: categoryIndex)
+        showToast(
+            l10n.t(
+                en: "Saved to \(name)",
+                zhHans: "已保存到「\(name)」",
+                zhHant: "已儲存到「\(name)」",
+                ja: "「\(name)」に保存しました"
+            )
+        )
     }
 
     public func moveFavorites(ids: Set<String>, toCategory index: Int) async {
         try? await libraryStore.moveFavorites(galleryIDs: ids, toCategoryIndex: index)
         self.favorites = await libraryStore.currentSnapshot().favorites
-        showToast("Moved \(ids.count) item(s) to \(favoriteCategoryName(for: index))")
+        let name = favoriteCategoryName(for: index)
+        showToast(
+            l10n.t(
+                en: "Moved \(ids.count) item(s) to \(name)",
+                zhHans: "已将 \(ids.count) 项移动到「\(name)」",
+                zhHant: "已將 \(ids.count) 項移動到「\(name)」",
+                ja: "\(ids.count) 件を「\(name)」へ移動しました"
+            )
+        )
     }
 
     public func removeFavorites(ids: Set<String>) async {
         try? await libraryStore.removeFavorites(galleryIDs: ids)
         self.favorites = await libraryStore.currentSnapshot().favorites
-        showToast("Removed \(ids.count) favorite(s)")
+        showToast(
+            l10n.t(
+                en: "Removed \(ids.count) favorite(s)",
+                zhHans: "已移除 \(ids.count) 项收藏",
+                zhHant: "已移除 \(ids.count) 項收藏",
+                ja: "\(ids.count) 件のお気に入りを削除しました"
+            )
+        )
     }
 
     public func favoriteCategoryName(for index: Int) -> String {
         if settings.serviceMode == .authorizedProduction,
            let cloudCat = cloudFavoriteCategories.first(where: { $0.index == index }) {
-            return cloudCat.name
+            return l10n.favoriteCategoryDisplayName(cloudCat)
         }
-        return favoriteCategories.first(where: { $0.index == index })?.name ?? "Slot \(index)"
+        if let localCat = favoriteCategories.first(where: { $0.index == index }) {
+            return l10n.favoriteCategoryDisplayName(localCat)
+        }
+        return l10n.t(en: "Favorites \(index)", zhHans: "收藏夹 \(index)", zhHant: "收藏夾 \(index)", ja: "お気に入り \(index)")
     }
 
     public func loadCloudFavorites(
@@ -522,7 +612,14 @@ public final class AppStore {
                 self.cloudFavoritesNextCursor = page.nextCursor
                 self.isLoadingMoreCloudFavorites = false
                 if combined.isEmpty {
-                    self.cloudFavoritesState = .empty("No cloud favorites found in this category.")
+                    self.cloudFavoritesState = .empty(
+                        l10n.t(
+                            en: "No cloud favorites found in this category.",
+                            zhHans: "该分组下暂无云端收藏。",
+                            zhHant: "此分組下暫無雲端收藏。",
+                            ja: "このカテゴリにクラウドお気に入りはありません。"
+                        )
+                    )
                 } else {
                     self.cloudFavoritesState = .loaded(combined)
                 }
@@ -532,7 +629,7 @@ public final class AppStore {
                 if reset {
                     self.cloudFavoritesState = .failed(error)
                 } else {
-                    self.showToast(error.localizedDescription)
+                    self.showToast(l10n.serviceErrorMessage(error))
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -548,19 +645,57 @@ public final class AppStore {
 
     // MARK: - Offline Downloads
 
-    public func startOfflineDownload(gallery: GallerySummary, label: String = "Default") async {
+    public func confirmPendingCellularDownload() async {
+        let action = pendingCellularAction
+        pendingCellularAction = nil
+        pendingCellularActionTitle = nil
+        await action?()
+    }
+
+    public func cancelPendingCellularDownload() {
+        pendingCellularAction = nil
+        pendingCellularActionTitle = nil
+    }
+
+    private func shouldRequireCellularConfirmation(isMock: Bool, bypassWarning: Bool) -> Bool {
+        !bypassWarning && !isMock && settings.serviceMode == .authorizedProduction && settings.warnOnCellularDownload && isOnCellularNetwork
+    }
+
+    public func startOfflineDownload(gallery: GallerySummary, label: String = "Default", bypassCellularWarning: Bool = false) async {
+        let isMock = gallery.token.hasPrefix("mocktok") || settings.serviceMode == .mockSanitized
+        if shouldRequireCellularConfirmation(isMock: isMock, bypassWarning: bypassCellularWarning) {
+            pendingCellularActionTitle = gallery.title
+            pendingCellularAction = { [weak self] in
+                await self?.startOfflineDownload(gallery: gallery, label: label, bypassCellularWarning: true)
+            }
+            return
+        }
+        if !isMock {
+            await liveService.registerGallery(gallery)
+        }
+        let service: any ComicServiceProtocol = isMock ? mockService : activeService
         do {
-            _ = try await downloadEngine.enqueueDownload(gallery: gallery, label: label, service: activeService)
+            _ = try await downloadEngine.enqueueDownload(gallery: gallery, label: label, service: service)
             await refreshOfflineTasks()
             ComicHaptics.success()
-            showToast("Offline save started for \(gallery.title)")
+            showToast(
+                l10n.t(
+                    en: "Offline save started for \(gallery.title)",
+                    zhHans: "已开始离线保存：\(gallery.title)",
+                    zhHant: "已開始離線儲存：\(gallery.title)",
+                    ja: "オフライン保存を開始しました: \(gallery.title)"
+                )
+            )
             Task {
                 await self.downloadEngine.waitForTaskToSettle(galleryID: gallery.id)
                 await self.refreshOfflineTasks()
             }
+        } catch let err as ComicServiceError {
+            ComicHaptics.warning()
+            showToast(l10n.serviceErrorMessage(err))
         } catch {
             ComicHaptics.warning()
-            showToast(error.localizedDescription)
+            showToast(LogRedactor.redact(error.localizedDescription))
         }
     }
 
@@ -569,8 +704,21 @@ public final class AppStore {
         await refreshOfflineTasks()
     }
 
-    public func resumeOfflineDownload(galleryID: String) async {
-        await downloadEngine.resume(galleryID: galleryID, service: activeService)
+    public func resumeOfflineDownload(galleryID: String, bypassCellularWarning: Bool = false) async {
+        let storedTask = await downloadEngine.task(for: galleryID)
+        let isMock = storedTask?.gallery.token.hasPrefix("mocktok") == true || settings.serviceMode == .mockSanitized
+        if shouldRequireCellularConfirmation(isMock: isMock, bypassWarning: bypassCellularWarning) {
+            pendingCellularActionTitle = storedTask?.gallery.title ?? galleryID
+            pendingCellularAction = { [weak self] in
+                await self?.resumeOfflineDownload(galleryID: galleryID, bypassCellularWarning: true)
+            }
+            return
+        }
+        if let gallery = storedTask?.gallery, !isMock {
+            await liveService.registerGallery(gallery)
+        }
+        let service: any ComicServiceProtocol = isMock ? mockService : activeService
+        await downloadEngine.resume(galleryID: galleryID, service: service)
         await refreshOfflineTasks()
         Task {
             await self.downloadEngine.waitForTaskToSettle(galleryID: galleryID)
@@ -586,7 +734,7 @@ public final class AppStore {
     public func deleteOfflineDownload(galleryID: String) async {
         await downloadEngine.deleteDownload(galleryID: galleryID, removeFiles: true)
         await refreshOfflineTasks()
-        showToast("Offline files removed")
+        showToast(l10n.t(en: "Offline files removed", zhHans: "已删除离线文件", zhHant: "已刪除離線檔案", ja: "オフラインファイルを削除しました"))
     }
 
     public func refreshOfflineTasks() async {
@@ -657,13 +805,17 @@ public final class AppStore {
             host: host
         )
         do {
+            try creds.validate()
+            await resetSessionScopedUIState()
             try await liveService.saveSession(creds)
             await refreshSessionStatus()
             if settings.serviceMode == .authorizedProduction {
                 await loadBrowse(reset: true)
             }
-            showToast("Session stored securely in iOS Keychain")
+            showToast(l10n.t(en: "Session stored securely in iOS Keychain", zhHans: "会话凭据已安全存入 iOS 钥匙串", zhHant: "連線憑據已安全存入 iOS 鑰匙圈", ja: "セッションを Keychain に保存しました"))
             return nil
+        } catch let err as ComicServiceError {
+            return l10n.serviceErrorMessage(err)
         } catch {
             return LogRedactor.redact(error.localizedDescription)
         }
@@ -678,24 +830,36 @@ public final class AppStore {
 
     public var activeLiveHostLabel: String {
         if settings.serviceMode == .mockSanitized {
-            return "Mock"
+            return l10n.t(en: "Mock", zhHans: "模拟", zhHant: "模擬", ja: "モック")
         }
         return activeLiveHost == "exhentai.org" ? "ExHentai" : "E-Hentai"
     }
 
     public func switchLiveHost(_ newHost: String) async -> String? {
         do {
+            await resetSessionScopedUIState()
             try await liveService.switchHost(newHost)
             await refreshSessionStatus()
             if settings.serviceMode == .authorizedProduction {
                 await loadBrowse(reset: true)
-                cloudFavoritesState = .idle
             }
-            showToast("Switched site to \(newHost)")
+            showToast(
+                l10n.t(
+                    en: "Switched site to \(newHost)",
+                    zhHans: "已切换站点至 \(newHost)",
+                    zhHant: "已切換站點至 \(newHost)",
+                    ja: "サイトを \(newHost) に切り替えました"
+                )
+            )
             return nil
         } catch {
             let msg = newHost == "exhentai.org"
-                ? "ExHentai requires a signed-in session with an authorized igneous cookie."
+                ? l10n.t(
+                    en: "ExHentai requires a signed-in session with an authorized igneous cookie.",
+                    zhHans: "访问 ExHentai 需要已登录且包含有效 igneous Cookie 的账号。",
+                    zhHant: "存取 ExHentai 需要已登入且包含有效 igneous Cookie 的帳號。",
+                    ja: "ExHentai には有効な igneous Cookie を含むログイン済みセッションが必要です。"
+                )
                 : LogRedactor.redact(error.localizedDescription)
             showToast(msg)
             return msg
@@ -703,11 +867,33 @@ public final class AppStore {
     }
 
     public func signOut() async {
+        await resetSessionScopedUIState()
         await liveService.clearSession()
         try? await credentialStore.deleteAllTokens()
         await productionService.configure(nil)
         await refreshSessionStatus()
-        showToast("Signed out and cleared Keychain credentials")
+        await refreshCacheStats()
+        if settings.serviceMode == .authorizedProduction {
+            await loadBrowse(reset: true)
+        }
+        showToast(l10n.t(en: "Signed out and cleared Keychain credentials", zhHans: "已退出登录并清除钥匙串凭据", zhHant: "已登出並清除鑰匙圈憑據", ja: "サインアウトして Keychain の認証情報を消去しました"))
+    }
+
+    private func resetSessionScopedUIState() async {
+        browseTask?.cancel()
+        cloudFavoritesTask?.cancel()
+        detailByID.removeAll()
+        detailAccessOrder.removeAll()
+        cloudFavoritesState = .idle
+        cloudFavoritesNextCursor = nil
+        isLoadingMoreCloudFavorites = false
+        cloudFavoriteCategories = []
+        cloudFavoriteCounts = [:]
+        imageLimits = nil
+        selectedGallery = nil
+        browseNavigationPath.removeAll()
+        await pageCache.clearAll()
+        ReaderRenderedImageCache.shared.removeAll()
     }
 
     public func refreshSessionStatus() async {
@@ -764,13 +950,13 @@ public final class AppStore {
             )
             var updated = gallery.comments
             updated.append(mockComment)
-            showToast("Comment posted (Mock Mode)")
+            showToast(l10n.t(en: "Comment posted (Mock Mode)", zhHans: "评论已发表（模拟模式）", zhHant: "評論已發表（模擬模式）", ja: "コメントを投稿しました（モック）"))
             return .success(updated)
         }
         await liveService.registerGallery(gallery)
         do {
             let updated = try await liveService.postComment(galleryID: gallery.id, text: trimmed)
-            showToast("Comment posted")
+            showToast(l10n.t(en: "Comment posted", zhHans: "评论已发表", zhHant: "評論已發表", ja: "コメントを投稿しました"))
             return .success(updated)
         } catch let err as ComicServiceError {
             return .failure(err)
@@ -793,9 +979,17 @@ public final class AppStore {
             try await liveService.updateCloudFavorite(galleryID: gallery.id, categoryIndex: categoryIndex, note: note)
             cloudFavoritesState = .idle
             if let idx = categoryIndex {
-                showToast("Saved to Cloud \(favoriteCategoryName(for: idx))")
+                let name = favoriteCategoryName(for: idx)
+                showToast(
+                    l10n.t(
+                        en: "Saved to Cloud \(name)",
+                        zhHans: "已保存到云端「\(name)」",
+                        zhHant: "已儲存到雲端「\(name)」",
+                        ja: "クラウド「\(name)」に保存しました"
+                    )
+                )
             } else {
-                showToast("Removed from Cloud Favorites")
+                showToast(l10n.t(en: "Removed from Cloud Favorites", zhHans: "已从云端收藏移除", zhHant: "已從雲端收藏移除", ja: "クラウドお気に入りから削除しました"))
             }
             ComicHaptics.success()
             return nil
@@ -852,8 +1046,9 @@ public final class AppStore {
 
     public func clearImageCache() async {
         await pageCache.clearAll()
+        ReaderRenderedImageCache.shared.removeAll()
         await refreshCacheStats()
-        showToast("Image cache cleared (reading progress preserved)")
+        showToast(l10n.t(en: "Image cache cleared (reading progress preserved)", zhHans: "已清除图片缓存（阅读进度已保留）", zhHant: "已清除圖片快取（閱讀進度已保留）", ja: "画像キャッシュを消去しました（閲覧進捗は保持）"))
     }
 
     public func clearPageCache() async {
@@ -861,7 +1056,7 @@ public final class AppStore {
         detailByID.removeAll()
         detailAccessOrder.removeAll()
         await refreshCacheStats()
-        showToast("Page HTML cache cleared")
+        showToast(l10n.t(en: "Page HTML cache cleared", zhHans: "已清除详情/单图页缓存", zhHant: "已清除詳情/單圖頁快取", ja: "HTML ページキャッシュを消去しました"))
     }
 
     public func refreshCacheStats() async {
@@ -891,26 +1086,40 @@ public final class AppStore {
         await refreshOfflineTasks()
         await refreshCacheStats()
         await loadBrowse(reset: true)
-        showToast("All local data, cache, and credentials cleared")
+        showToast(l10n.t(en: "All local data, cache, and credentials cleared", zhHans: "已清除全部本地数据、缓存与凭据", zhHant: "已清除全部本地資料、快取與憑據", ja: "すべてのローカルデータ・キャッシュ・認証情報を消去しました"))
+    }
+
+    public func canAuthenticateDeviceOwner() -> Bool {
+        let context = LAContext()
+        var error: NSError?
+        return context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
     }
 
     public func unlockWithBiometrics() async {
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            isAppLocked = false
+            // Fail closed: never clear isAppLocked when device authentication is unavailable.
+            showToast(
+                l10n.t(
+                    en: "Device passcode or biometrics are unavailable. Enable a device passcode in iOS Settings to unlock.",
+                    zhHans: "无法使用生物识别或设备密码，请先在系统设置中开启设备密码后再解锁。",
+                    zhHant: "無法使用生物辨識或裝置密碼，請先在系統設定中開啟裝置密碼後再解鎖。",
+                    ja: "生体認証またはパスコードが利用できません。設定でパスコードを有効にしてください。"
+                )
+            )
             return
         }
         do {
             let granted = try await context.evaluatePolicy(
                 .deviceOwnerAuthentication,
-                localizedReason: "Unlock your private reading session."
+                localizedReason: l10n.t(en: "Unlock your private reading session.", zhHans: "解锁您的隐私阅读会话。", zhHant: "解鎖您的隱私閱讀連線。", ja: "プライベート閲覧のロックを解除します。")
             )
             if granted {
                 isAppLocked = false
             }
         } catch {
-            showToast("Authentication cancelled")
+            showToast(l10n.t(en: "Authentication cancelled", zhHans: "已取消身份验证", zhHant: "已取消身分驗證", ja: "認証をキャンセルしました"))
         }
     }
 
@@ -1032,13 +1241,16 @@ public final class AppStore {
 
     public func rateGallery(_ gallery: GallerySummary, rating: Double) async -> String? {
         if gallery.token.hasPrefix("mocktok") || settings.serviceMode == .mockSanitized {
-            showToast(String(format: "Rated %.1f ★ (Mock)", rating))
+            let formatted = String(format: "%.1f", rating)
+            showToast(l10n.t(en: "Rated \(formatted) ★ (Mock)", zhHans: "已评分 \(formatted) ★（模拟）", zhHant: "已評分 \(formatted) ★（模擬）", ja: "\(formatted) ★ と評価しました（モック）"))
             return nil
         }
         await liveService.registerGallery(gallery)
         do {
             let updated = try await liveService.rateGallery(galleryID: gallery.id, rating: rating)
-            showToast(String(format: "Rated %.1f ★ (Avg %.2f)", rating, updated.average))
+            let ratedStr = String(format: "%.1f", rating)
+            let avgStr = String(format: "%.2f", updated.average)
+            showToast(l10n.t(en: "Rated \(ratedStr) ★ (Avg \(avgStr))", zhHans: "已评分 \(ratedStr) ★（均分 \(avgStr)）", zhHant: "已評分 \(ratedStr) ★（均分 \(avgStr)）", ja: "\(ratedStr) ★ で評価（平均 \(avgStr)）"))
             ComicHaptics.success()
             return nil
         } catch {
@@ -1073,13 +1285,13 @@ public final class AppStore {
         text: String
     ) async -> Result<[GalleryComment], ComicServiceError> {
         if gallery.token.hasPrefix("mocktok") || settings.serviceMode == .mockSanitized {
-            showToast("Comment edited (Mock)")
+            showToast(l10n.t(en: "Comment edited (Mock)", zhHans: "评论已修改（模拟）", zhHant: "評論已修改（模擬）", ja: "コメントを編集しました（モック）"))
             return .success(gallery.comments)
         }
         await liveService.registerGallery(gallery)
         do {
             let updated = try await liveService.editComment(galleryID: gallery.id, commentID: commentID, text: text)
-            showToast("Comment updated")
+            showToast(l10n.t(en: "Comment updated", zhHans: "评论已更新", zhHant: "評論已更新", ja: "コメントを更新しました"))
             return .success(updated)
         } catch let err as ComicServiceError {
             return .failure(err)
@@ -1089,14 +1301,23 @@ public final class AppStore {
     }
 
     public func voteTag(gallery: GallerySummary, tag: ComicTag, vote: Int) async -> String? {
+        let tagLabel = displayTag(tag)
         if gallery.token.hasPrefix("mocktok") || settings.serviceMode == .mockSanitized {
-            showToast(vote >= 0 ? "Upvoted \(displayTag(tag)) (Mock)" : "Downvoted \(displayTag(tag)) (Mock)")
+            showToast(
+                vote >= 0
+                    ? l10n.t(en: "Upvoted \(tagLabel) (Mock)", zhHans: "已赞成标签「\(tagLabel)」（模拟）", zhHant: "已贊成標籤「\(tagLabel)」（模擬）", ja: "タグ「\(tagLabel)」に賛成（モック）")
+                    : l10n.t(en: "Downvoted \(tagLabel) (Mock)", zhHans: "已反对标签「\(tagLabel)」（模拟）", zhHant: "已反對標籤「\(tagLabel)」（模擬）", ja: "タグ「\(tagLabel)」に反対（モック）")
+            )
             return nil
         }
         await liveService.registerGallery(gallery)
         do {
             try await liveService.voteTag(galleryID: gallery.id, tag: tag, vote: vote)
-            showToast(vote >= 0 ? "Upvoted \(displayTag(tag))" : "Downvoted \(displayTag(tag))")
+            showToast(
+                vote >= 0
+                    ? l10n.t(en: "Upvoted \(tagLabel)", zhHans: "已赞成标签「\(tagLabel)」", zhHant: "已贊成標籤「\(tagLabel)」", ja: "タグ「\(tagLabel)」に賛成しました")
+                    : l10n.t(en: "Downvoted \(tagLabel)", zhHans: "已反对标签「\(tagLabel)」", zhHant: "已反對標籤「\(tagLabel)」", ja: "タグ「\(tagLabel)」に反対しました")
+            )
             ComicHaptics.success()
             return nil
         } catch {
@@ -1165,37 +1386,54 @@ public final class AppStore {
         options: ImageSearchOptions = ImageSearchOptions()
     ) async {
         guard settings.serviceMode == .authorizedProduction else {
-            showToast("Image search requires Live E-Hentai mode")
+            showToast(l10n.t(en: "Image search requires Live E-Hentai mode", zhHans: "以图搜图需要切换到 E-Hentai 实时模式", zhHant: "以圖搜圖需要切換到 E-Hentai 即時模式", ja: "画像検索にはライブ E-Hentai モードが必要です"))
             return
         }
         browseTask?.cancel()
         nextCursor = nil
+        activeImageSearchNextURL = nil
+        isImageSearchActive = true
         isLoadingMore = false
         browseState = .loading
         selectedDestination = .browse
-        do {
-            let page = try await liveService.searchByImage(imageData: data, filename: filename, options: options)
-            self.nextCursor = page.nextCursor
-            self.totalResultCount = page.totalCount
-            if page.items.isEmpty {
-                self.browseState = .empty("No matching galleries found for this image.")
-            } else {
-                self.browseState = .loaded(page.items)
+        let rules = blockRules
+
+        let task = Task {
+            do {
+                let result = try await self.liveService.searchByImage(
+                    imageData: data,
+                    filename: filename,
+                    options: options,
+                    blockRules: rules
+                )
+                guard !Task.isCancelled else { return }
+                self.nextCursor = result.page.nextCursor
+                self.activeImageSearchNextURL = result.nextPageURL
+                self.totalResultCount = result.page.totalCount
+                if result.page.items.isEmpty {
+                    self.browseState = .empty(l10n.t(en: "No matching galleries found for this image.", zhHans: "未找到与此图片匹配的画廊。", zhHant: "找不到與此圖片相符的畫廊。", ja: "この画像に一致するギャラリーは見つかりませんでした。"))
+                } else {
+                    self.browseState = .loaded(result.page.items)
+                }
+                showToast(l10n.t(en: "Found \(result.page.items.count) matching galleries", zhHans: "找到 \(result.page.items.count) 个匹配画廊", zhHant: "找到 \(result.page.items.count) 個相符畫廊", ja: "\(result.page.items.count) 件の一致するギャラリーが見つかりました"))
+            } catch let err as ComicServiceError {
+                guard !Task.isCancelled else { return }
+                self.browseState = .failed(err)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.browseState = .failed(.unknown(LogRedactor.redact(error.localizedDescription)))
             }
-            showToast("Found \(page.items.count) matching galleries")
-        } catch let err as ComicServiceError {
-            self.browseState = .failed(err)
-        } catch {
-            self.browseState = .failed(.unknown(LogRedactor.redact(error.localizedDescription)))
         }
+        browseTask = task
+        await task.value
     }
 
     public func openGalleryByInput(_ input: String) async -> Result<GallerySummary, ComicServiceError> {
         guard let ref = EHHTMLParser.parseGalleryURL(input) else {
-            return .failure(.invalidFilter("Invalid gallery URL or GID/Token format."))
+            return .failure(.invalidFilter(l10n.t(en: "Invalid gallery URL or GID/Token format.", zhHans: "画廊链接或 GID/Token 格式无效。", zhHant: "畫廊連結或 GID/Token 格式無效。", ja: "ギャラリー URL または GID/Token の形式が正しくありません。")))
         }
         if settings.serviceMode == .mockSanitized {
-            return .failure(.notConfiguredForProduction(reason: "Switch to Live E-Hentai mode to open gallery URLs."))
+            return .failure(.notConfiguredForProduction(reason: l10n.t(en: "Switch to Live E-Hentai mode to open gallery URLs.", zhHans: "请切换到 E-Hentai 实时模式以通过链接打开画廊。", zhHant: "請切換到 E-Hentai 即時模式以透過連結開啟畫廊。", ja: "URL から開くにはライブ E-Hentai モードに切り替えてください。")))
         }
         do {
             let detail = try await liveService.openGalleryByRef(ref)
@@ -1212,7 +1450,7 @@ public final class AppStore {
         guard settings.serviceMode == .authorizedProduction else { return nil }
         do {
             self.imageLimits = try await liveService.resetImageLimits()
-            showToast("Image viewing limit reset")
+            showToast(l10n.t(en: "Image viewing limit reset", zhHans: "图片浏览配额已重置", zhHant: "圖片瀏覽配額已重置", ja: "画像閲覧上限をリセットしました"))
             ComicHaptics.success()
             return nil
         } catch {
@@ -1224,7 +1462,7 @@ public final class AppStore {
 
     public func loadMyTags(tagSetNo: Int = 1) async -> Result<MyTagsPageData, ComicServiceError> {
         guard settings.serviceMode == .authorizedProduction else {
-            return .failure(.notConfiguredForProduction(reason: "My Tags requires Live E-Hentai mode."))
+            return .failure(.notConfiguredForProduction(reason: l10n.t(en: "My Tags requires Live E-Hentai mode.", zhHans: "我的标签需要切换到 E-Hentai 实时模式。", zhHant: "我的標籤需要切換到 E-Hentai 即時模式。", ja: "マイタグにはライブ E-Hentai モードが必要です。")))
         }
         do {
             return .success(try await liveService.fetchMyTags(tagSetNo: tagSetNo))
@@ -1250,7 +1488,7 @@ public final class AppStore {
                 weight: weight,
                 tagSetNo: tagSetNo
             )
-            showToast("Added \(tag) to My Tags")
+            showToast(l10n.t(en: "Added \(tag) to My Tags", zhHans: "已添加「\(tag)」到我的标签", zhHant: "已新增「\(tag)」到我的標籤", ja: "「\(tag)」をマイタグに追加しました"))
             return .success(data)
         } catch let err as ComicServiceError {
             return .failure(err)
@@ -1262,7 +1500,7 @@ public final class AppStore {
     public func deleteMyTag(tagID: Int, tagSetNo: Int = 1) async -> Result<MyTagsPageData, ComicServiceError> {
         do {
             let data = try await liveService.deleteMyTag(tagID: tagID, tagSetNo: tagSetNo)
-            showToast("Removed tag from My Tags")
+            showToast(l10n.t(en: "Removed tag from My Tags", zhHans: "已从我的标签移除", zhHant: "已從我的標籤移除", ja: "マイタグから削除しました"))
             return .success(data)
         } catch let err as ComicServiceError {
             return .failure(err)
@@ -1271,14 +1509,28 @@ public final class AppStore {
         }
     }
 
-    public func batchModifyCloudFavorites(ids: Set<String>, action: String) async -> String? {
+    public func batchModifyCloudFavorites(
+        ids: Set<String>,
+        action: String,
+        activeCategoryIndex: Int? = nil,
+        activeQuery: String = ""
+    ) async -> String? {
         guard settings.serviceMode == .authorizedProduction, !ids.isEmpty else { return nil }
         do {
-            try await liveService.batchModifyCloudFavorites(galleryIDs: Array(ids), action: action)
+            try await liveService.batchModifyCloudFavorites(
+                galleryIDs: Array(ids),
+                action: action,
+                activeCategoryIndex: activeCategoryIndex,
+                activeQuery: activeQuery
+            )
             cloudFavoritesState = .idle
-            showToast("Updated \(ids.count) cloud favorite(s)")
+            showToast(l10n.t(en: "Updated \(ids.count) cloud favorite(s)", zhHans: "已更新 \(ids.count) 项云端收藏", zhHant: "已更新 \(ids.count) 項雲端收藏", ja: "\(ids.count) 件のクラウドお気に入りを更新しました"))
             ComicHaptics.success()
             return nil
+        } catch let err as ComicServiceError {
+            let msg = l10n.serviceErrorMessage(err)
+            showToast(msg)
+            return msg
         } catch {
             let msg = LogRedactor.redact(error.localizedDescription)
             showToast(msg)
@@ -1288,20 +1540,30 @@ public final class AppStore {
 
     public func downloadAndImportArchive(
         for gallery: GallerySummary,
-        resolution: ArchiveResolution
+        resolution: ArchiveResolution,
+        bypassCellularWarning: Bool = false
     ) async -> Result<OfflineDownloadTask, ComicServiceError> {
         guard settings.serviceMode == .authorizedProduction else {
-            return .failure(.notConfiguredForProduction(reason: "Archive downloads require Live E-Hentai mode."))
+            return .failure(.notConfiguredForProduction(reason: l10n.t(en: "Archive downloads require Live E-Hentai mode.", zhHans: "归档下载需要 E-Hentai 实时模式。", zhHant: "歸檔下載需要 E-Hentai 即時模式。", ja: "アーカイブダウンロードにはライブ E-Hentai モードが必要です。")))
+        }
+        if shouldRequireCellularConfirmation(isMock: false, bypassWarning: bypassCellularWarning) {
+            return .failure(.serviceBlocked(reason: l10n.t(
+                en: "Cellular download warning is enabled. Switch to Wi-Fi or disable the cellular warning in Settings to download archives.",
+                zhHans: "当前处于蜂窝网络且已开启流量提醒，请切换到 Wi-Fi 或在设置中关闭蜂窝下载提醒后再下载归档。",
+                zhHant: "目前處於行動網路且已開啟流量提醒，請切換到 Wi-Fi 或在設定中關閉行動網路下載提醒後再下載歸檔。",
+                ja: "モバイル通信時のダウンロード警告が有効です。Wi-Fi に切り替えるか設定を変更してください。"
+            )))
         }
         await liveService.registerGallery(gallery)
         do {
             let redirectURL = try await liveService.requestArchiveDownloadURL(galleryID: gallery.id, resolution: resolution)
-            let zipData = try await liveService.downloadArchiveData(from: redirectURL)
-            let pages = try LocalArchiveManager.extractImageEntries(from: zipData)
-            let task = try await downloadEngine.importExtractedPages(gallery: gallery, pages: pages, label: "Archive")
+            let zipTempURL = try await liveService.downloadArchiveToTempFile(from: redirectURL)
+            defer { try? FileManager.default.removeItem(at: zipTempURL) }
+            let task = try await downloadEngine.importArchiveFile(gallery: gallery, zipFileURL: zipTempURL, label: "Archive")
+            await liveService.clearPreparedArchiveURL(galleryID: gallery.id, resolution: resolution)
             await refreshOfflineTasks()
             ComicHaptics.success()
-            showToast("Imported \(pages.count) pages from Archive")
+            showToast(l10n.t(en: "Imported \(task.gallery.pageCount) pages from Archive", zhHans: "已从归档导入 \(task.gallery.pageCount) 页", zhHant: "已從歸檔匯入 \(task.gallery.pageCount) 頁", ja: "アーカイブから \(task.gallery.pageCount) ページを読み込みました"))
             return .success(task)
         } catch let err as ComicServiceError {
             return .failure(err)
@@ -1314,8 +1576,6 @@ public final class AppStore {
         let accessed = fileURL.startAccessingSecurityScopedResource()
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try Data(contentsOf: fileURL)
-            let pages = try LocalArchiveManager.extractImageEntries(from: data)
             let title = fileURL.deletingPathExtension().lastPathComponent
             let localID = "local-\(Int(Date().timeIntervalSince1970))-\(abs(title.hashValue % 100_000))"
             let summary = GallerySummary(
@@ -1326,8 +1586,8 @@ public final class AppStore {
                 category: .misc,
                 uploader: "Local File",
                 publishedAt: Date(),
-                pageCount: pages.count,
-                fileSizeBytes: Int64(data.count),
+                pageCount: 1,
+                fileSizeBytes: 0,
                 language: "Local",
                 rating: 0,
                 ratingCount: 0,
@@ -1342,10 +1602,17 @@ public final class AppStore {
                 tags: [ComicTag(namespace: "other", name: "local archive")],
                 comments: []
             )
-            let task = try await downloadEngine.importExtractedPages(gallery: summary, pages: pages, label: "Local CBZ")
+            let task = try await downloadEngine.importArchiveFile(gallery: summary, zipFileURL: fileURL, label: "Local CBZ")
             await refreshOfflineTasks()
             ComicHaptics.success()
-            showToast("Imported \(pages.count) pages from \(summary.title)")
+            showToast(
+                l10n.t(
+                    en: "Imported \(task.gallery.pageCount) pages from \(summary.title)",
+                    zhHans: "已导入「\(summary.title)」（共 \(task.gallery.pageCount) 页）",
+                    zhHant: "已匯入「\(summary.title)」（共 \(task.gallery.pageCount) 頁）",
+                    ja: "「\(summary.title)」から \(task.gallery.pageCount) ページを読み込みました"
+                )
+            )
             return .success(task)
         } catch {
             return .failure(error)
@@ -1375,7 +1642,7 @@ public final class AppStore {
             delayMs: settings.downloadDelayMs
         )
         await refreshOfflineTasks()
-        showToast("Backup restored successfully")
+        showToast(l10n.t(en: "Backup restored successfully", zhHans: "备份数据已成功恢复", zhHant: "備份資料已成功還原", ja: "バックアップを復元しました"))
         ComicHaptics.success()
     }
 

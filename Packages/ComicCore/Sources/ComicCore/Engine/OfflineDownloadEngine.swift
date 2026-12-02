@@ -12,6 +12,27 @@ public actor OfflineDownloadEngine {
     private var quotaCircuitTripped: Bool = false
     private var tasks: [String: OfflineDownloadTask] = [:]
     private var activeRunners: [String: Task<Void, Never>] = [:]
+    private var runnerGenerations: [String: UUID] = [:]
+
+    // Global cross-gallery concurrency semaphore
+    private var activeGlobalPageDownloads: Int = 0
+    private var globalSlotWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Strict gallery identifier validation preventing path traversal (`..`, `/`, `\`, null bytes).
+    public static func isValidGalleryID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 128, id != ".", id != "..", !id.contains("..") else {
+            return false
+        }
+        return id.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39) // 0-9
+                || (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || v == 0x2D // -
+                || v == 0x5F // _
+                || v == 0x2E // .
+        }
+    }
 
     public init(
         storageRoot: URL,
@@ -55,6 +76,9 @@ public actor OfflineDownloadEngine {
         let persisted = await libraryStore.currentSnapshot().offlineTasks
         var restored: [String: OfflineDownloadTask] = [:]
         for (id, var task) in persisted {
+            guard Self.isValidGalleryID(id), Self.isValidGalleryID(task.id) else {
+                continue
+            }
             if task.status == .downloading {
                 task.status = .paused
                 task.updatedAt = Date()
@@ -78,7 +102,9 @@ public actor OfflineDownloadEngine {
     }
 
     public func localPageAsset(galleryID: String, pageIndex: Int) -> ComicPageAsset? {
-        let url = pageFileURL(galleryID: galleryID, pageIndex: pageIndex)
+        guard pageIndex >= 0, let url = try? validatedPageFileURL(galleryID: galleryID, pageIndex: pageIndex) else {
+            return nil
+        }
         guard let data = try? Data(contentsOf: url) else { return nil }
         return ComicPageAsset(
             galleryID: galleryID,
@@ -96,6 +122,7 @@ public actor OfflineDownloadEngine {
         label: String = "Default",
         service: any ComicServiceProtocol
     ) async throws -> OfflineDownloadTask {
+        _ = try validatedGalleryDirectory(galleryID: gallery.id)
         let available = max(0, maxQuotaBytes - totalStoredBytes())
         // Check quota using conservative per-page estimate when starting a fresh download
         let minimumExpected = Int64(gallery.pageCount) * 4096
@@ -118,6 +145,7 @@ public actor OfflineDownloadEngine {
     }
 
     public func pause(galleryID: String) async {
+        runnerGenerations.removeValue(forKey: galleryID)
         activeRunners[galleryID]?.cancel()
         activeRunners.removeValue(forKey: galleryID)
         guard var task = tasks[galleryID], task.status == .downloading || task.status == .queued else { return }
@@ -128,7 +156,8 @@ public actor OfflineDownloadEngine {
     }
 
     public func resume(galleryID: String, service: any ComicServiceProtocol) async {
-        guard var task = tasks[galleryID],
+        guard Self.isValidGalleryID(galleryID),
+              var task = tasks[galleryID],
               task.status == .paused || task.status == .failed || task.status == .cancelled else { return }
         task.status = .downloading
         task.lastErrorMessage = nil
@@ -141,6 +170,7 @@ public actor OfflineDownloadEngine {
     }
 
     public func cancel(galleryID: String) async {
+        runnerGenerations.removeValue(forKey: galleryID)
         activeRunners[galleryID]?.cancel()
         activeRunners.removeValue(forKey: galleryID)
         guard var task = tasks[galleryID] else { return }
@@ -151,12 +181,12 @@ public actor OfflineDownloadEngine {
     }
 
     public func deleteDownload(galleryID: String, removeFiles: Bool = true) async {
+        runnerGenerations.removeValue(forKey: galleryID)
         activeRunners[galleryID]?.cancel()
         activeRunners.removeValue(forKey: galleryID)
         tasks.removeValue(forKey: galleryID)
         try? await libraryStore.removeOfflineTask(galleryID: galleryID)
-        if removeFiles {
-            let dir = galleryDirectory(galleryID: galleryID)
+        if removeFiles, let dir = try? validatedGalleryDirectory(galleryID: galleryID) {
             try? FileManager.default.removeItem(at: dir)
         }
     }
@@ -174,104 +204,195 @@ public actor OfflineDownloadEngine {
     }
 
     public func clearAllDownloads() async {
+        runnerGenerations.removeAll()
         for (_, runner) in activeRunners {
             runner.cancel()
         }
         activeRunners.removeAll()
         for id in Array(tasks.keys) {
             try? await libraryStore.removeOfflineTask(galleryID: id)
-            try? FileManager.default.removeItem(at: galleryDirectory(galleryID: id))
+            if let dir = try? validatedGalleryDirectory(galleryID: id) {
+                try? FileManager.default.removeItem(at: dir)
+            }
         }
         tasks.removeAll()
     }
 
-    /// Imports an extracted `.zip` / `.cbz` archive (from E-Hentai archiver or local iOS Files) directly
-    /// into offline storage as a completed, zero-network readable gallery.
+    /// Streams extraction from a `.zip`/`.cbz` file on disk into a staging folder, verifies quota + image integrity,
+    /// and atomically publishes into offline storage so failures never leave partial files behind.
+    @discardableResult
+    public func importArchiveFile(
+        gallery: GallerySummary,
+        zipFileURL: URL,
+        label: String = "Archive"
+    ) async throws -> OfflineDownloadTask {
+        let finalDir = try validatedGalleryDirectory(galleryID: gallery.id)
+        let existingBytes = tasks[gallery.id]?.bytesStored ?? 0
+        let available = max(0, maxQuotaBytes - (totalStoredBytes() - existingBytes))
+        guard available > 0 else {
+            throw ComicServiceError.storageQuotaExceeded(requiredBytes: 1, availableBytes: 0)
+        }
+
+        let stagingDir = storageRoot.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        var pageIndex = 0
+        var completed: Set<Int> = []
+        let summaryStats: (pageCount: Int, totalBytes: Int64)
+        do {
+            summaryStats = try LocalArchiveManager.streamImageEntries(
+                fromFileAt: zipFileURL,
+                maxTotalBytes: available,
+                validateImages: true
+            ) { _, data in
+                let dest = stagingDir.appendingPathComponent(String(format: "%06d.page", pageIndex + 1))
+                try data.write(to: dest, options: [.atomic])
+                completed.insert(pageIndex)
+                pageIndex += 1
+            }
+        } catch LocalArchiveError.archiveTooLarge {
+            throw ComicServiceError.storageQuotaExceeded(requiredBytes: available + 1, availableBytes: available)
+        }
+
+        return try await commitStagedGallery(
+            gallery: gallery,
+            stagingDir: stagingDir,
+            finalDir: finalDir,
+            completedPages: completed,
+            pageCount: summaryStats.pageCount,
+            totalSize: summaryStats.totalBytes,
+            label: label
+        )
+    }
+
+    /// Imports an extracted `.zip` / `.cbz` archive directly into offline storage via atomic staging.
     @discardableResult
     public func importExtractedPages(
         gallery: GallerySummary,
         pages: [(filename: String, data: Data)],
         label: String = "Archive"
     ) async throws -> OfflineDownloadTask {
+        let finalDir = try validatedGalleryDirectory(galleryID: gallery.id)
         let totalSize = pages.reduce(Int64(0)) { $0 + Int64($1.data.count) }
-        let available = max(0, maxQuotaBytes - totalStoredBytes())
+        let existingBytes = tasks[gallery.id]?.bytesStored ?? 0
+        let available = max(0, maxQuotaBytes - (totalStoredBytes() - existingBytes))
         if totalSize > available {
             throw ComicServiceError.storageQuotaExceeded(requiredBytes: totalSize, availableBytes: available)
         }
 
-        let dir = galleryDirectory(galleryID: gallery.id)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stagingDir = storageRoot.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
 
         var completed: Set<Int> = []
         for (idx, page) in pages.enumerated() {
-            let dest = pageFileURL(galleryID: gallery.id, pageIndex: idx)
+            let dest = stagingDir.appendingPathComponent(String(format: "%06d.page", idx + 1))
             try page.data.write(to: dest, options: [.atomic])
             completed.insert(idx)
         }
 
-        let hydratedGallery = GallerySummary(
-            id: gallery.id,
-            token: gallery.token,
-            title: gallery.title,
-            subtitle: gallery.subtitle,
-            category: gallery.category,
-            uploader: gallery.uploader,
-            publishedAt: gallery.publishedAt,
-            pageCount: max(1, pages.count),
-            fileSizeBytes: totalSize,
-            language: gallery.language,
-            rating: gallery.rating,
-            ratingCount: gallery.ratingCount,
-            coverAspectRatio: gallery.coverAspectRatio,
-            coverPalette: gallery.coverPalette,
-            coverStyle: gallery.coverStyle,
-            coverURL: gallery.coverURL,
-            isPopular: gallery.isPopular,
-            rankPosition: gallery.rankPosition,
-            isWatched: gallery.isWatched,
-            initialFavoriteCategory: gallery.initialFavoriteCategory,
-            tags: gallery.tags,
-            comments: gallery.comments
-        )
-
-        let task = OfflineDownloadTask(
-            gallery: hydratedGallery,
-            status: .completed,
+        return try await commitStagedGallery(
+            gallery: gallery,
+            stagingDir: stagingDir,
+            finalDir: finalDir,
             completedPages: completed,
-            failedPages: [],
-            label: label,
-            bytesStored: totalSize,
-            lastErrorMessage: nil,
-            createdAt: Date(),
-            updatedAt: Date()
+            pageCount: pages.count,
+            totalSize: totalSize,
+            label: label
         )
-        tasks[gallery.id] = task
-        try await libraryStore.saveOfflineTask(task)
-        return task
     }
 
-    /// Exports an offline gallery into a standard `.cbz` file in temporary directory for iOS Share / Files.
+    private func commitStagedGallery(
+        gallery: GallerySummary,
+        stagingDir: URL,
+        finalDir: URL,
+        completedPages: Set<Int>,
+        pageCount: Int,
+        totalSize: Int64,
+        label: String
+    ) async throws -> OfflineDownloadTask {
+        let fm = FileManager.default
+        let backupDir = storageRoot.appendingPathComponent(".backup-\(UUID().uuidString)", isDirectory: true)
+        let hadExisting = fm.fileExists(atPath: finalDir.path)
+        if hadExisting {
+            try fm.moveItem(at: finalDir, to: backupDir)
+        }
+        do {
+            try fm.moveItem(at: stagingDir, to: finalDir)
+            let hydratedGallery = GallerySummary(
+                id: gallery.id,
+                token: gallery.token,
+                title: gallery.title,
+                subtitle: gallery.subtitle,
+                category: gallery.category,
+                uploader: gallery.uploader,
+                publishedAt: gallery.publishedAt,
+                pageCount: max(1, pageCount),
+                fileSizeBytes: totalSize,
+                language: gallery.language,
+                rating: gallery.rating,
+                ratingCount: gallery.ratingCount,
+                coverAspectRatio: gallery.coverAspectRatio,
+                coverPalette: gallery.coverPalette,
+                coverStyle: gallery.coverStyle,
+                coverURL: gallery.coverURL,
+                isPopular: gallery.isPopular,
+                rankPosition: gallery.rankPosition,
+                isWatched: gallery.isWatched,
+                initialFavoriteCategory: gallery.initialFavoriteCategory,
+                tags: gallery.tags,
+                comments: gallery.comments
+            )
+            let task = OfflineDownloadTask(
+                gallery: hydratedGallery,
+                status: .completed,
+                completedPages: completedPages,
+                failedPages: [],
+                label: label,
+                bytesStored: totalSize,
+                lastErrorMessage: nil,
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+            try await libraryStore.saveOfflineTask(task)
+            tasks[gallery.id] = task
+            if hadExisting {
+                try? fm.removeItem(at: backupDir)
+            }
+            return task
+        } catch {
+            // Roll back on any failure so partial files are never published
+            try? fm.removeItem(at: finalDir)
+            if hadExisting {
+                try? fm.moveItem(at: backupDir, to: finalDir)
+            }
+            throw error
+        }
+    }
+
+    /// Streams an offline gallery into a standard `.cbz` file in temporary directory for iOS Share / Files.
     public func exportCBZArchive(galleryID: String) throws -> URL {
         guard let task = tasks[galleryID] else {
             throw ComicServiceError.notFound(galleryID)
         }
-        var entries: [(filename: String, data: Data)] = []
+        var entries: [(filename: String, fileURL: URL)] = []
         for idx in task.completedPages.sorted() {
-            let fileURL = pageFileURL(galleryID: galleryID, pageIndex: idx)
-            guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else { continue }
-            let ext = Self.detectImageExtension(data)
-            entries.append((filename: String(format: "%04d.%@", idx + 1, ext), data: data))
+            let fileURL = try validatedPageFileURL(galleryID: galleryID, pageIndex: idx)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            let header = (try? FileHandle(forReadingFrom: fileURL).read(upToCount: 16)) ?? Data()
+            let ext = Self.detectImageExtension(header)
+            entries.append((filename: String(format: "%04d.%@", idx + 1, ext), fileURL: fileURL))
         }
         guard !entries.isEmpty else {
             throw LocalArchiveError.noImagesFound
         }
-        let cbzData = LocalArchiveManager.createCBZArchive(pages: entries)
         let safeTitle = task.gallery.title
             .replacingOccurrences(of: #"[/\\:*?"<>|]"#, with: "_", options: .regularExpression)
             .prefix(64)
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(safeTitle.isEmpty ? galleryID : String(safeTitle)).cbz")
-        try cbzData.write(to: outURL, options: [.atomic])
+        try LocalArchiveManager.writeCBZArchive(fromFiles: entries, to: outURL)
         return outURL
     }
 
@@ -288,15 +409,36 @@ public actor OfflineDownloadEngine {
 
     private func startRunner(for galleryID: String, service: any ComicServiceProtocol) {
         activeRunners[galleryID]?.cancel()
+        let generation = UUID()
+        runnerGenerations[galleryID] = generation
         let runner = Task {
-            await self.runDownloadLoop(galleryID: galleryID, service: service)
+            await self.runDownloadLoop(galleryID: galleryID, generation: generation, service: service)
         }
         activeRunners[galleryID] = runner
     }
 
+    private func acquireGlobalConcurrencySlot() async {
+        let cap = max(1, min(maxConcurrentPages, 6))
+        if activeGlobalPageDownloads < cap {
+            activeGlobalPageDownloads += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            globalSlotWaiters.append(continuation)
+        }
+        activeGlobalPageDownloads += 1
+    }
+
+    private func releaseGlobalConcurrencySlot() {
+        activeGlobalPageDownloads = max(0, activeGlobalPageDownloads - 1)
+        if !globalSlotWaiters.isEmpty {
+            let next = globalSlotWaiters.removeFirst()
+            next.resume()
+        }
+    }
+
     /// Actor-serialized pacing slot for configurable download rate limiting.
     private func reserveRequestSlot() async throws {
-        // Skip pacing in offline Mock Mode so local tests & mock saves remain instantaneous
         let delayMs = requestDelayMs
         guard delayMs > 0 else { return }
         let now = Date()
@@ -318,16 +460,23 @@ public actor OfflineDownloadEngine {
         case failed(pageIndex: Int, message: String)
     }
 
-    private func runDownloadLoop(galleryID: String, service: any ComicServiceProtocol) async {
-        defer { activeRunners.removeValue(forKey: galleryID) }
+    private func runDownloadLoop(galleryID: String, generation: UUID, service: any ComicServiceProtocol) async {
+        defer {
+            if runnerGenerations[galleryID] == generation {
+                activeRunners.removeValue(forKey: galleryID)
+                runnerGenerations.removeValue(forKey: galleryID)
+            }
+        }
 
-        guard let initial = tasks[galleryID] else { return }
-        let dir = galleryDirectory(galleryID: galleryID)
+        guard runnerGenerations[galleryID] == generation,
+              let initial = tasks[galleryID],
+              let dir = try? validatedGalleryDirectory(galleryID: galleryID) else { return }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let pendingPages = (0..<initial.gallery.pageCount).filter { !initial.completedPages.contains($0) }
         let concurrency = max(1, min(maxConcurrentPages, 6))
         let applyDelay = service.mode != .mockSanitized
+        let isLiveDownload = service.mode != .mockSanitized
 
         var nextIndex = 0
 
@@ -337,12 +486,17 @@ public actor OfflineDownloadEngine {
                 let pageIndex = pendingPages[nextIndex]
                 nextIndex += 1
                 group.addTask {
+                    await self.acquireGlobalConcurrencySlot()
+                    defer { Task { await self.releaseGlobalConcurrencySlot() } }
                     do {
                         if applyDelay {
                             try await self.reserveRequestSlot()
                         }
                         if Task.isCancelled { return .cancelled }
                         let asset = try await service.fetchPageAsset(galleryID: galleryID, pageIndex: pageIndex)
+                        if isLiveDownload && !EHLiveService.isValidRasterImageData(asset.data) {
+                            return .failed(pageIndex: pageIndex, message: ComicServiceError.corruptImage(pageIndex: pageIndex).localizedDescription)
+                        }
                         return .downloaded(pageIndex: pageIndex, asset: asset)
                     } catch let error as ComicServiceError where error == .quotaExceeded {
                         return .quotaExceeded(error)
@@ -361,7 +515,7 @@ public actor OfflineDownloadEngine {
             }
 
             while let outcome = await group.next() {
-                if Task.isCancelled {
+                if Task.isCancelled || runnerGenerations[galleryID] != generation {
                     group.cancelAll()
                     return
                 }
@@ -386,8 +540,8 @@ public actor OfflineDownloadEngine {
                         return
                     }
 
-                    let destURL = pageFileURL(galleryID: galleryID, pageIndex: pageIndex)
                     do {
+                        let destURL = try validatedPageFileURL(galleryID: galleryID, pageIndex: pageIndex)
                         try asset.data.write(to: destURL, options: [.atomic])
                         var updated = current
                         updated.completedPages.insert(pageIndex)
@@ -407,7 +561,6 @@ public actor OfflineDownloadEngine {
                     enqueueNextIfPossible()
 
                 case .quotaExceeded(let error):
-                    // Global 509 Circuit Breaker: immediately cancel & pause ALL active downloads
                     group.cancelAll()
                     await tripQuotaCircuitBreaker(error: error)
                     return
@@ -427,7 +580,9 @@ public actor OfflineDownloadEngine {
             }
         }
 
-        guard var finished = tasks[galleryID], finished.status == .downloading else { return }
+        guard runnerGenerations[galleryID] == generation,
+              var finished = tasks[galleryID],
+              finished.status == .downloading else { return }
         if finished.failedPages.isEmpty && finished.completedPages.count == finished.gallery.pageCount {
             finished.status = .completed
             finished.lastErrorMessage = nil
@@ -443,6 +598,7 @@ public actor OfflineDownloadEngine {
     /// Immediately cancels all active runners and pauses every downloading/queued task.
     private func tripQuotaCircuitBreaker(error: ComicServiceError) async {
         quotaCircuitTripped = true
+        runnerGenerations.removeAll()
         for (_, runner) in activeRunners {
             runner.cancel()
         }
@@ -457,13 +613,24 @@ public actor OfflineDownloadEngine {
         }
     }
 
-    private func galleryDirectory(galleryID: String) -> URL {
-        let safeID = galleryID.replacingOccurrences(of: "/", with: "_")
-        return storageRoot.appendingPathComponent(safeID, isDirectory: true)
+    public func validatedGalleryDirectory(galleryID: String) throws -> URL {
+        guard Self.isValidGalleryID(galleryID) else {
+            throw ComicServiceError.invalidFilter("Invalid offline gallery identifier.")
+        }
+        let rootStd = storageRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = rootStd.appendingPathComponent(galleryID, isDirectory: true).standardizedFileURL
+        let rootPrefix = rootStd.path.hasSuffix("/") ? rootStd.path : (rootStd.path + "/")
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            throw ComicServiceError.invalidFilter("Resolved download path escapes offline storage root.")
+        }
+        return candidate
     }
 
-    private func pageFileURL(galleryID: String, pageIndex: Int) -> URL {
-        galleryDirectory(galleryID: galleryID)
-            .appendingPathComponent(String(format: "%06d.page", pageIndex + 1))
+    private func validatedPageFileURL(galleryID: String, pageIndex: Int) throws -> URL {
+        guard pageIndex >= 0 else {
+            throw ComicServiceError.invalidFilter("Invalid page index.")
+        }
+        let dir = try validatedGalleryDirectory(galleryID: galleryID)
+        return dir.appendingPathComponent(String(format: "%06d.page", pageIndex + 1))
     }
 }

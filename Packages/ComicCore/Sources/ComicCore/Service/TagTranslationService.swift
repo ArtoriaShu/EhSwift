@@ -262,27 +262,33 @@ public final class TagTranslationService: @unchecked Sendable {
     /// Bilingual tag autocomplete: matches BOTH Chinese translations (e.g. `巨乳`, `蔚蓝档案`)
     /// and canonical English tags (e.g. `big breasts`, `female:stock`), returning ready-to-search tokens.
     public func suggestTags(query: String, limit: Int = 14) -> [TagSuggestion] {
+        guard let lastChar = query.last, !lastChar.isWhitespace else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return [] }
 
-        // Support typing only the last token in a multi-tag search string
-        let activeFragment: String
-        if let lastSpace = trimmed.lastIndex(of: " "), !trimmed.hasSuffix("\"") {
-            let tail = String(trimmed[trimmed.index(after: lastSpace)...]).trimmingCharacters(in: .whitespaces)
-            activeFragment = tail.isEmpty ? trimmed : tail
-        } else {
-            activeFragment = trimmed
-        }
+        // Extract active trailing fragment:
+        // - If user already has completed tag tokens (ending with `$` or `"` before a space), take the text after the last completed token.
+        // - Otherwise, preserve multi-word input (e.g. "big breasts", "blue archive", or `female:"big bre`).
+        let activeFragment = Self.extractActiveFragment(from: trimmed)
+        guard !activeFragment.isEmpty else { return [] }
 
         var nsFilter: String?
         var needle = activeFragment
         if let colon = activeFragment.firstIndex(of: ":") {
             let prefix = String(activeFragment[..<colon]).trimmingCharacters(in: .whitespaces)
-            let suffix = String(activeFragment[activeFragment.index(after: colon)...]).replacingOccurrences(of: "\"", with: "")
+            let suffix = String(activeFragment[activeFragment.index(after: colon)...])
+                .replacingOccurrences(of: "\"", with: "")
+                .replacingOccurrences(of: "$", with: "")
+                .trimmingCharacters(in: .whitespaces)
             if !prefix.isEmpty {
-                nsFilter = prefix
+                nsFilter = Self.canonicalNamespace(for: prefix)
                 needle = suffix
             }
+        } else {
+            needle = activeFragment
+                .replacingOccurrences(of: "\"", with: "")
+                .replacingOccurrences(of: "$", with: "")
+                .trimmingCharacters(in: .whitespaces)
         }
         guard !needle.isEmpty else { return [] }
 
@@ -322,6 +328,68 @@ public final class TagTranslationService: @unchecked Sendable {
             }
         }
         return combined
+    }
+
+    /// Replaces ONLY the active trailing fragment (matching `suggestTags` boundaries) with `token`.
+    public static func replacingActiveFragment(in rawQuery: String, with token: String) -> String {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return token }
+        if rawQuery.last?.isWhitespace == true {
+            return trimmed + " " + token
+        }
+        let lower = rawQuery.lowercased()
+        let boundary = activeFragmentStartIndex(in: lower)
+        let prefix = String(rawQuery[..<boundary]).trimmingCharacters(in: .whitespaces)
+        return prefix.isEmpty ? token : "\(prefix) \(token)"
+    }
+
+    private static func activeFragmentStartIndex(in lowercasedQuery: String) -> String.Index {
+        var inQuotes = false
+        var lastTokenBoundary: String.Index = lowercasedQuery.startIndex
+        var currentTokenHasColon = false
+
+        var idx = lowercasedQuery.startIndex
+        while idx < lowercasedQuery.endIndex {
+            let ch = lowercasedQuery[idx]
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == ":" && !inQuotes {
+                currentTokenHasColon = true
+            } else if ch.isWhitespace && !inQuotes {
+                if currentTokenHasColon {
+                    lastTokenBoundary = lowercasedQuery.index(after: idx)
+                    currentTokenHasColon = false
+                }
+            }
+            idx = lowercasedQuery.index(after: idx)
+        }
+        return lastTokenBoundary
+    }
+
+    private static func extractActiveFragment(from lowercasedQuery: String) -> String {
+        let boundary = activeFragmentStartIndex(in: lowercasedQuery)
+        if boundary > lowercasedQuery.startIndex && boundary < lowercasedQuery.endIndex {
+            return String(lowercasedQuery[boundary...]).trimmingCharacters(in: .whitespaces)
+        }
+        return lowercasedQuery
+    }
+
+    private static func canonicalNamespace(for raw: String) -> String {
+        switch raw {
+        case "l", "lang", "语言", "語言", "言語": return "language"
+        case "p", "parody", "原作", "同人", "パロディ": return "parody"
+        case "c", "char", "character", "角色", "キャラクター": return "character"
+        case "g", "group", "社团", "社團", "サークル": return "group"
+        case "a", "artist", "画师", "畫師", "作者", "アーティスト": return "artist"
+        case "cos", "coser", "cosplayer", "コスプレイヤー": return "cosplayer"
+        case "m", "male", "男性": return "male"
+        case "f", "female", "女性": return "female"
+        case "x", "mixed", "混合": return "mixed"
+        case "o", "other", "其他", "その他": return "other"
+        case "r", "reclass", "重分类", "重分類": return "reclass"
+        case "loc", "location", "地点", "地點": return "location"
+        default: return raw
+        }
     }
 
     /// Parses raw EhTagTranslation `db.text.json` (or `db.raw.json` / `db.html.json` compatible schema),

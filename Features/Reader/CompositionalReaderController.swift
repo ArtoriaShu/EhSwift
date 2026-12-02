@@ -138,8 +138,9 @@ final class ReaderRenderedImageCache {
         return UIImage(cgImage: cgImage)
     }
 
-    /// Attempts real raster decoding first (Live E-Hentai or offline raster downloads),
-    /// then falls back seamlessly to the procedural synthetic comic page renderer in Mock Mode.
+    /// Attempts real raster decoding first (Live E-Hentai or offline raster downloads).
+    /// Only falls back to the procedural synthetic comic renderer when `allowSyntheticFallback` is true (Mock Mode).
+    /// Live or local archive decode failures return `nil` so the reader surfaces the Retry UI instead of synthetic art.
     nonisolated static func decodeOrRenderPage(
         asset: ComicPageAsset,
         galleryTitle: String,
@@ -148,10 +149,14 @@ final class ReaderRenderedImageCache {
         paletteHexes: [String],
         totalPages: Int,
         aspectRatio: Double,
-        maxPixelSize: Int = defaultMaxPixelSize
-    ) -> UIImage {
+        maxPixelSize: Int = defaultMaxPixelSize,
+        allowSyntheticFallback: Bool = false
+    ) -> UIImage? {
         if let rasterImage = decodeRasterImage(from: asset.data, maxPixelSize: maxPixelSize) {
             return rasterImage
+        }
+        guard allowSyntheticFallback else {
+            return nil
         }
         return renderSyntheticPage(
             galleryTitle: galleryTitle,
@@ -386,6 +391,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
     var onZoomStateChanged: ((Bool, CGFloat) -> Void)?
     var onOfflineResolved: ((Bool) -> Void)?
+    var onWebtoonImageSized: (() -> Void)?
     var onAccessibilityStepPage: ((Int) -> Void)?
     var onAccessibilityToggleHUD: (() -> Void)?
     var onAccessibilityClose: (() -> Void)?
@@ -399,6 +405,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
     private var currentPreferOriginal: Bool = false
     private var currentIsOfflineLocal: Bool = false
     private var currentErrorMessage: String?
+    private var currentL10n: L10n = L10n(language: .system)
 
     private var currentPageCache: BoundedPageCache?
     private var currentDownloadEngine: OfflineDownloadEngine?
@@ -620,7 +627,8 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         pageCache: BoundedPageCache,
         downloadEngine: OfflineDownloadEngine,
         service: any ComicServiceProtocol,
-        fetchPageWithOptions: (@Sendable (Int, Bool, Bool) async throws -> ComicPageAsset)?
+        fetchPageWithOptions: (@Sendable (Int, Bool, Bool) async throws -> ComicPageAsset)?,
+        l10n: L10n = L10n(language: .system)
     ) {
         currentGallery = gallery
         currentSlot = slot
@@ -632,11 +640,31 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         currentDownloadEngine = downloadEngine
         currentService = service
         currentFetchPageWithOptions = fetchPageWithOptions
+        currentL10n = l10n
+
+        if var retryConfig = retryButton.configuration {
+            retryConfig.title = l10n.t(en: "Retry Page", zhHans: "重试加载此页", zhHant: "重試載入此頁", ja: "ページを再読み込み")
+            retryButton.configuration = retryConfig
+        }
 
         innerScrollView.setZoomScale(1.0, animated: false)
         innerScrollView.contentOffset = .zero
         updatePageFitConstraints()
         startLoadingSlot(invalidateFirst: false, reloadWithAlternateNode: false)
+    }
+
+    override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
+        guard currentDirection.isVertical else { return attrs }
+        let width = max(1, attrs.frame.width)
+        if let img = primaryImageView.image, img.size.width > 0, img.size.height > 0 {
+            let naturalHeight = (width * (img.size.height / img.size.width)).rounded()
+            attrs.frame.size.height = max(200, min(naturalHeight, width * 12))
+        } else if let gallery = currentGallery {
+            let ratio = CGFloat(max(0.55, min(gallery.coverAspectRatio, 1.45)))
+            attrs.frame.size.height = max(260, (width / ratio).rounded())
+        }
+        return attrs
     }
 
     func forceReloadCurrentSlot(switchAlternateNode: Bool = true) {
@@ -677,6 +705,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         let preferOriginal = currentPreferOriginal
         let maxPixelSize = preferOriginal ? 4096 : ReaderRenderedImageCache.defaultMaxPixelSize
         let optionsFetcher = currentFetchPageWithOptions
+        let allowSynthetic = (service.mode == .mockSanitized || gallery.token.hasPrefix("mocktok"))
 
         let offlineLookup: @Sendable (String, Int) async -> ComicPageAsset? = { gID, pIdx in
             await downloadEngine.localPageAsset(galleryID: gID, pageIndex: pIdx)
@@ -788,7 +817,8 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
                                 paletteHexes: palette,
                                 totalPages: totalPages,
                                 aspectRatio: aspectRatio,
-                                maxPixelSize: maxPixelSize
+                                maxPixelSize: maxPixelSize,
+                                allowSyntheticFallback: allowSynthetic
                             )
                         } else {
                             imgL = nil
@@ -808,7 +838,8 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
                                 paletteHexes: palette,
                                 totalPages: totalPages,
                                 aspectRatio: aspectRatio,
-                                maxPixelSize: maxPixelSize
+                                maxPixelSize: maxPixelSize,
+                                allowSyntheticFallback: allowSynthetic
                             )
                         } else {
                             imgR = nil
@@ -820,6 +851,13 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
                 }
 
                 guard let self, !Task.isCancelled else { return }
+
+                if leftIndex != nil && finalLeft == nil {
+                    throw ComicServiceError.corruptImage(pageIndex: leftIndex ?? 0)
+                }
+                if rightIndex != nil && finalRight == nil {
+                    throw ComicServiceError.corruptImage(pageIndex: rightIndex ?? 0)
+                }
 
                 if let imgL = finalLeft {
                     if let asset = leftRes.asset {
@@ -852,13 +890,21 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
                 self.errorContainer.isHidden = true
                 self.currentErrorMessage = nil
                 self.updatePageFitConstraints()
+                if self.currentDirection.isVertical {
+                    self.onWebtoonImageSized?()
+                }
                 self.onOfflineResolved?(resolvedOffline)
                 self.updateAccessibilityMetadata()
             } catch is CancellationError {
                 return
             } catch {
                 guard let self, !Task.isCancelled else { return }
-                let safeMessage = LogRedactor.redact(error.localizedDescription)
+                let safeMessage: String
+                if let serviceErr = error as? ComicServiceError {
+                    safeMessage = self.currentL10n.serviceErrorMessage(serviceErr)
+                } else {
+                    safeMessage = LogRedactor.redact(error.localizedDescription)
+                }
                 self.currentErrorMessage = safeMessage
                 self.errorMessageLabel.text = safeMessage
                 self.errorContainer.isHidden = false
@@ -918,34 +964,57 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         isAccessibilityElement = true
         accessibilityTraits = [.image, .allowsDirectInteraction]
 
+        let l10n = currentL10n
         let pageDesc = currentSlot?.displayRangeLabel ?? "1"
         let totalPages = currentGallery?.pageCount ?? 1
-        let title = currentGallery?.title ?? "Comic"
-        let offlineNote = currentIsOfflineLocal ? ", offline local copy" : ""
-        let zoomNote = isZoomed ? ", zoomed to \(Int(innerScrollView.zoomScale * 100)) percent" : ""
-        let errorNote = currentErrorMessage.map { ", load error: \($0)" } ?? ""
+        let title = currentGallery?.title ?? l10n.t(en: "Comic", zhHans: "画廊", zhHant: "畫廊", ja: "コミック")
+        let dirLabel = l10n.readingDirectionTitle(currentDirection)
+        let offlineNote = currentIsOfflineLocal
+            ? l10n.t(en: ", offline local copy", zhHans: "，本地离线副本", zhHant: "，本機離線副本", ja: "、オフラインローカルコピー")
+            : ""
+        let zoomNote = isZoomed
+            ? l10n.t(
+                en: ", zoomed to \(Int(innerScrollView.zoomScale * 100)) percent",
+                zhHans: "，当前缩放 \(Int(innerScrollView.zoomScale * 100))%",
+                zhHant: "，目前縮放 \(Int(innerScrollView.zoomScale * 100))%",
+                ja: "、\(Int(innerScrollView.zoomScale * 100))% に拡大中"
+            )
+            : ""
+        let errorNote = currentErrorMessage.map {
+            l10n.t(en: ", load error: \($0)", zhHans: "，加载失败：\($0)", zhHant: "，載入失敗：\($0)", ja: "、読み込みエラー: \($0)")
+        } ?? ""
 
-        accessibilityLabel = "Page \(pageDesc) of \(totalPages), \(title), \(currentDirection.displayName)\(offlineNote)\(zoomNote)\(errorNote)"
-        accessibilityHint = "Use rotor actions to turn pages, toggle controls, reset zoom, or close reader."
+        accessibilityLabel = l10n.t(
+            en: "Page \(pageDesc) of \(totalPages), \(title), \(dirLabel)\(offlineNote)\(zoomNote)\(errorNote)",
+            zhHans: "第 \(pageDesc) 页，共 \(totalPages) 页，\(title)，\(dirLabel)\(offlineNote)\(zoomNote)\(errorNote)",
+            zhHant: "第 \(pageDesc) 頁，共 \(totalPages) 頁，\(title)，\(dirLabel)\(offlineNote)\(zoomNote)\(errorNote)",
+            ja: "\(totalPages) ページ中 \(pageDesc) ページ、\(title)、\(dirLabel)\(offlineNote)\(zoomNote)\(errorNote)"
+        )
+        accessibilityHint = l10n.t(
+            en: "Use rotor actions to turn pages, toggle controls, reset zoom, or close reader.",
+            zhHans: "使用转子操作可翻页、切换工具栏、复位缩放或关闭阅读器。",
+            zhHant: "使用轉輪操作可翻頁、切換工具列、重設縮放或關閉閱讀器。",
+            ja: "ローターアクションでページ送り、操作バー表示切替、ズームリセット、閉じるを実行できます。"
+        )
 
         var actions: [UIAccessibilityCustomAction] = [
-            UIAccessibilityCustomAction(name: "Next Page") { [weak self] _ in
+            UIAccessibilityCustomAction(name: l10n.t(en: "Next Page", zhHans: "下一页", zhHant: "下一頁", ja: "次のページ")) { [weak self] _ in
                 self?.onAccessibilityStepPage?(1)
                 return true
             },
-            UIAccessibilityCustomAction(name: "Previous Page") { [weak self] _ in
+            UIAccessibilityCustomAction(name: l10n.t(en: "Previous Page", zhHans: "上一页", zhHant: "上一頁", ja: "前のページ")) { [weak self] _ in
                 self?.onAccessibilityStepPage?(-1)
                 return true
             },
-            UIAccessibilityCustomAction(name: "Toggle Controls") { [weak self] _ in
+            UIAccessibilityCustomAction(name: l10n.t(en: "Toggle Controls", zhHans: "切换工具栏", zhHant: "切換工具列", ja: "コントロールを表示切替")) { [weak self] _ in
                 self?.onAccessibilityToggleHUD?()
                 return true
             },
-            UIAccessibilityCustomAction(name: "Reset Zoom") { [weak self] _ in
-                self?.resetZoom(animated: true)
+            UIAccessibilityCustomAction(name: l10n.t(en: "Reset Zoom", zhHans: "复位缩放", zhHant: "重設縮放", ja: "ズームをリセット")) { [weak self] _ in
+                self?.resetZoom(animated: !UIAccessibility.isReduceMotionEnabled)
                 return true
             },
-            UIAccessibilityCustomAction(name: "Close Reader") { [weak self] _ in
+            UIAccessibilityCustomAction(name: l10n.t(en: "Close Reader", zhHans: "关闭阅读器", zhHant: "關閉閱讀器", ja: "リーダーを閉じる")) { [weak self] _ in
                 self?.onAccessibilityClose?()
                 return true
             }
@@ -953,7 +1022,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
         if currentErrorMessage != nil {
             actions.insert(
-                UIAccessibilityCustomAction(name: "Retry Page") { [weak self] _ in
+                UIAccessibilityCustomAction(name: l10n.t(en: "Retry Page", zhHans: "重试加载此页", zhHant: "重試載入此頁", ja: "ページを再読み込み")) { [weak self] _ in
                     self?.forceReloadCurrentSlot()
                     return true
                 },
@@ -990,6 +1059,7 @@ public final class CompositionalReaderViewController: UIViewController,
     private var pageFitMode: ReaderPageFitMode
     private var webtoonPageSpacing: Int
     private var preferOriginalImage: Bool
+    private var l10n: L10n = L10n(language: .system)
 
     private var slots: [ReaderPageSlot] = []
     private var currentLogicalSlotIndex: Int = 0
@@ -1246,10 +1316,15 @@ public final class CompositionalReaderViewController: UIViewController,
         }
     }
 
+    func setLocalization(_ l10n: L10n) {
+        self.l10n = l10n
+    }
+
     func resetActiveCellZoom() {
+        let shouldAnimate = !UIAccessibility.isReduceMotionEnabled
         for cell in collectionView.visibleCells {
             if let pageCell = cell as? ReaderPageCell {
-                pageCell.resetZoom(animated: true)
+                pageCell.resetZoom(animated: shouldAnimate)
             }
         }
         isZoomLocked = false
@@ -1332,12 +1407,12 @@ public final class CompositionalReaderViewController: UIViewController,
 
         return UICollectionViewCompositionalLayout(sectionProvider: { _, environment in
             if direction.isVertical {
-                // Continuous Webtoon strip with configurable inter-page spacing
+                // Continuous Webtoon strip with dynamic per-page height from decoded image aspect ratios
                 let width = max(1, environment.container.effectiveContentSize.width)
-                let computedHeight = max(260, (width / ratio).rounded())
+                let estimatedHeight = max(260, (width / ratio).rounded())
                 let itemSize = NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .absolute(computedHeight)
+                    heightDimension: .estimated(estimatedHeight)
                 )
                 let item = NSCollectionLayoutItem(layoutSize: itemSize)
                 let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
@@ -1518,8 +1593,14 @@ public final class CompositionalReaderViewController: UIViewController,
             pageCache: pageCache,
             downloadEngine: downloadEngine,
             service: service,
-            fetchPageWithOptions: fetchPageWithOptions
+            fetchPageWithOptions: fetchPageWithOptions,
+            l10n: l10n
         )
+
+        cell.onWebtoonImageSized = { [weak self] in
+            guard let self, self.readingDirection.isVertical else { return }
+            self.collectionView.collectionViewLayout.invalidateLayout()
+        }
 
         // Single-tap strictly waits for focal double-tap to fail
         singleTapRecognizer.require(toFail: cell.doubleTapRecognizer)
@@ -1606,6 +1687,7 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
     public let downloadEngine: OfflineDownloadEngine
     public let service: any ComicServiceProtocol
     public let fetchPageWithOptions: (@Sendable (Int, Bool, Bool) async throws -> ComicPageAsset)?
+    @Environment(\.appL10n) private var appL10n
 
     @Binding public var currentPageIndex: Int
     @Binding public var isHUDVisible: Bool
@@ -1639,6 +1721,7 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
             service: service,
             fetchPageWithOptions: fetchPageWithOptions
         )
+        controller.setLocalization(appL10n)
         controller.onPageChanged = { page in
             if currentPageIndex != page {
                 currentPageIndex = page
@@ -1667,6 +1750,7 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
     }
 
     public func updateUIViewController(_ uiViewController: CompositionalReaderViewController, context: Context) {
+        uiViewController.setLocalization(appL10n)
         uiViewController.onUserDidDrag = onUserDidDrag
         uiViewController.onAutoReadReachedEnd = onAutoReadReachedEnd
         uiViewController.onRequestDismiss = onDismiss

@@ -403,12 +403,12 @@ public struct DownloadsView: View {
                     isImportingArchive = false
                     if case .failure(let error) = importResult {
                         ComicHaptics.warning()
-                        store.showToast(LogRedactor.redact(error.localizedDescription))
+                        store.showToast(l10n.localizedErrorMessage(error))
                     }
                 }
             case .failure(let error):
                 ComicHaptics.warning()
-                store.showToast(LogRedactor.redact(error.localizedDescription))
+                store.showToast(l10n.localizedErrorMessage(error))
             }
         }
         .sheet(item: $exportedCBZItem) { item in
@@ -431,7 +431,7 @@ public struct DownloadsView: View {
             ) {
                 if let gid = pendingCellularResumeGalleryID {
                     pendingCellularResumeGalleryID = nil
-                    Task { await store.resumeOfflineDownload(galleryID: gid) }
+                    Task { await store.resumeOfflineDownload(galleryID: gid, bypassCellularWarning: true) }
                 }
             }
             Button(l10n.cancel, role: .cancel) {
@@ -583,7 +583,7 @@ public struct DownloadsView: View {
                         selectedLabel = nil
                     }
                     ForEach(uniqueLabels, id: \.self) { label in
-                        labelPill(title: label, isSelected: selectedLabel == label) {
+                        labelPill(title: l10n.downloadLabelTitle(label), isSelected: selectedLabel == label) {
                             selectedLabel = label
                         }
                     }
@@ -646,7 +646,7 @@ public struct DownloadsView: View {
                 exportedCBZItem = ExportedCBZItem(url: url)
             case .failure(let error):
                 ComicHaptics.warning()
-                store.showToast(LogRedactor.redact(error.localizedDescription))
+                store.showToast(l10n.localizedErrorMessage(error))
             }
         }
     }
@@ -718,7 +718,7 @@ public struct DownloadsView: View {
         }
         Menu(l10n.t(en: "Move Label", zhHans: "移动标签分组", zhHant: "移動標籤分組", ja: "ラベルを移動")) {
             ForEach(["Default", "Reading List", "Short Reads", "Archive"], id: \.self) { label in
-                Button(label) {
+                Button(l10n.downloadLabelTitle(label)) {
                     Task {
                         await store.downloadEngine.moveLabel(galleryID: task.gallery.id, label: label)
                         await store.refreshOfflineTasks()
@@ -809,7 +809,7 @@ private struct DownloadTaskHeader: View {
                 HStack(spacing: 6) {
                     statusBadge
 
-                    Text(task.label)
+                    Text(l10n.downloadLabelTitle(task.label))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)

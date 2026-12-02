@@ -212,6 +212,7 @@ public extension Color {
 }
 
 public struct SyntheticCoverArtwork: View {
+    @Environment(\.appL10n) private var l10n
     let gallery: GallerySummary
     let badgeText: String?
     let showsOverlayLabels: Bool
@@ -262,7 +263,7 @@ public struct SyntheticCoverArtwork: View {
 
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(gallery.category.displayName.uppercased())
+                            Text(l10n.categoryTitle(gallery.category).uppercased())
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.92))
                                 .lineLimit(1)
@@ -321,11 +322,40 @@ public struct SyntheticCoverArtwork: View {
 private actor PreviewSpriteSheetLoader {
     static let shared = PreviewSpriteSheetLoader()
 
-    private var imageCache: [URL: CGImage] = [:]
+    private struct CachedSheet {
+        let image: CGImage
+        let byteCost: Int
+        var lastAccess: UInt64
+    }
+
+    private let maxMemoryBytes: Int = 48 * 1024 * 1024
+    private var currentMemoryBytes: Int = 0
+    private var accessClock: UInt64 = 0
+    private var imageCache: [URL: CachedSheet] = [:]
     private var inFlight: [URL: Task<CGImage?, Never>] = [:]
 
+    init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task { await PreviewSpriteSheetLoader.shared.clearAll() }
+        }
+    }
+
+    func clearAll() {
+        imageCache.removeAll()
+        currentMemoryBytes = 0
+    }
+
     func cgImage(for url: URL) async -> CGImage? {
-        if let hit = imageCache[url] { return hit }
+        if var hit = imageCache[url] {
+            accessClock &+= 1
+            hit.lastAccess = accessClock
+            imageCache[url] = hit
+            return hit.image
+        }
         if let existing = inFlight[url] { return await existing.value }
 
         let task = Task<CGImage?, Never> {
@@ -344,10 +374,20 @@ private actor PreviewSpriteSheetLoader {
         let result = await task.value
         inFlight.removeValue(forKey: url)
         if let result {
-            if imageCache.count > 48, let firstKey = imageCache.keys.first {
-                imageCache.removeValue(forKey: firstKey)
+            let cost = max(1, result.bytesPerRow * result.height)
+            if cost <= maxMemoryBytes {
+                accessClock &+= 1
+                if let old = imageCache[url] {
+                    currentMemoryBytes = max(0, currentMemoryBytes - old.byteCost)
+                }
+                imageCache[url] = CachedSheet(image: result, byteCost: cost, lastAccess: accessClock)
+                currentMemoryBytes += cost
+                while currentMemoryBytes > maxMemoryBytes, !imageCache.isEmpty {
+                    guard let lru = imageCache.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key,
+                          let removed = imageCache.removeValue(forKey: lru) else { break }
+                    currentMemoryBytes = max(0, currentMemoryBytes - removed.byteCost)
+                }
             }
-            imageCache[url] = result
         }
         return result
     }
@@ -387,13 +427,13 @@ public struct EHPreviewThumbnailView: View {
             .clipped()
         }
         .task(id: thumbnail) {
-            guard let thumbnail else {
-                renderedImage = nil
-                return
-            }
+            renderedImage = nil
+            guard let thumbnail else { return }
             guard let cg = await PreviewSpriteSheetLoader.shared.cgImage(for: thumbnail.imageURL) else {
+                if !Task.isCancelled { renderedImage = nil }
                 return
             }
+            guard !Task.isCancelled else { return }
             if thumbnail.isSprite && thumbnail.spriteWidth > 0 && thumbnail.spriteHeight > 0 {
                 let rect = CGRect(
                     x: max(0, min(thumbnail.spriteOffsetX, max(0, cg.width - 1))),
@@ -402,6 +442,7 @@ public struct EHPreviewThumbnailView: View {
                     height: min(thumbnail.spriteHeight, max(1, cg.height - thumbnail.spriteOffsetY))
                 )
                 if let cropped = cg.cropping(to: rect) {
+                    guard !Task.isCancelled else { return }
                     renderedImage = UIImage(cgImage: cropped)
                     return
                 }

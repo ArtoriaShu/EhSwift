@@ -71,7 +71,7 @@ public struct AccountView: View {
             DetailView(store: store, gallery: gallery, heroNamespace: openedGalleryNamespace)
         }
         .sheet(isPresented: $showWebSignInSheet) {
-            AccountWebSignInSheet(initialTargetHost: selectedHost) { webMemberID, webPassHash, webIgneous, chosenHost in
+            AccountWebSignInSheet(initialTargetHost: selectedHost, l10n: l10n) { webMemberID, webPassHash, webIgneous, chosenHost in
                 selectedHost = chosenHost
                 saveSessionFromWeb(
                     memberID: webMemberID,
@@ -1253,7 +1253,7 @@ private struct MyTagsManagerSheet: View {
             pageData = data
             selectedTagSetNo = data.activeTagSetNo
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
         }
     }
 
@@ -1278,7 +1278,7 @@ private struct MyTagsManagerSheet: View {
             newTagText = ""
             ComicHaptics.success()
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
             ComicHaptics.warning()
         }
     }
@@ -1294,7 +1294,7 @@ private struct MyTagsManagerSheet: View {
             pageData = data
             ComicHaptics.success()
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
             ComicHaptics.warning()
         }
     }
@@ -1397,7 +1397,7 @@ private struct OpenGalleryByURLSheet: View {
                                 Text(gallery.title)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(3)
-                                Text("\(gallery.category.displayName) · \(gallery.pageCount) P")
+                                Text("\(l10n.categoryTitle(gallery.category)) · \(gallery.pageCount) P")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 if !gallery.uploader.isEmpty {
@@ -1457,7 +1457,7 @@ private struct OpenGalleryByURLSheet: View {
             resolvedGallery = summary
             ComicHaptics.success()
         case .failure(let error):
-            errorMessage = error.localizedDescription
+            errorMessage = store.l10n.serviceErrorMessage(error)
             ComicHaptics.warning()
         }
     }

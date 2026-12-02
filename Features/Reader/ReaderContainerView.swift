@@ -156,6 +156,7 @@ public struct ReaderContainerView: View {
                     ReaderBottomGlassBar(
                         gallery: request.gallery,
                         direction: effectiveReadingDirection,
+                        firstPageAloneInSpread: store.settings.firstPageAloneInSpread,
                         previewThumbnails: previewThumbnails,
                         showStatusHUD: store.settings.showReaderHUDStatus,
                         isOfflineLocal: isCurrentPageOffline,
@@ -190,8 +191,15 @@ public struct ReaderContainerView: View {
                         Image(systemName: "eye.slash.fill")
                             .font(.largeTitle)
                             .foregroundStyle(.secondary)
-                        Text("Private Reading Protected")
-                            .font(.headline)
+                        Text(
+                            store.l10n.t(
+                                en: "Private Reading Protected",
+                                zhHans: "隐私阅读保护中",
+                                zhHant: "隱私閱讀保護中",
+                                ja: "プライバシー保護中"
+                            )
+                        )
+                        .font(.headline)
                     }
                 }
                 .accessibilityLabel("Privacy screen active")
@@ -316,10 +324,19 @@ public struct ReaderContainerView: View {
         let gallery = request.gallery
         let pageIndex = currentPageIndex
         let preferOriginal = store.settings.readerPreferOriginalImage
+        let isMock = gallery.token.hasPrefix("mocktok") || store.settings.serviceMode == .mockSanitized
 
-        var resolvedImage = ReaderRenderedImageCache.shared.anyCachedImage(
+        // First look up the exact cached variant matching the current offline / original preference
+        var resolvedImage = ReaderRenderedImageCache.shared.image(
             galleryID: gallery.id,
-            pageIndex: pageIndex
+            pageIndex: pageIndex,
+            isOffline: isCurrentPageOffline,
+            preferOriginal: preferOriginal
+        ) ?? ReaderRenderedImageCache.shared.image(
+            galleryID: gallery.id,
+            pageIndex: pageIndex,
+            isOffline: true,
+            preferOriginal: false
         )
 
         if resolvedImage == nil {
@@ -327,8 +344,15 @@ public struct ReaderContainerView: View {
             let asset: ComicPageAsset?
             if let offlineAsset {
                 asset = offlineAsset
+            } else if !isMock && preferOriginal {
+                asset = try? await store.liveService.fetchPageAsset(
+                    galleryID: gallery.id,
+                    pageIndex: pageIndex,
+                    reloadWithAlternateNode: false,
+                    preferOriginal: true
+                )
             } else {
-                let service = gallery.token.hasPrefix("mocktok") ? store.mockService : store.activeService
+                let service = isMock ? store.mockService : store.activeService
                 asset = try? await store.pageCache.page(
                     galleryID: gallery.id,
                     pageIndex: pageIndex,
@@ -349,7 +373,8 @@ public struct ReaderContainerView: View {
                         paletteHexes: gallery.coverPalette,
                         totalPages: gallery.pageCount,
                         aspectRatio: gallery.coverAspectRatio,
-                        maxPixelSize: maxPx
+                        maxPixelSize: maxPx,
+                        allowSyntheticFallback: isMock
                     )
                 }.value
             }

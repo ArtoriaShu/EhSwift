@@ -52,8 +52,10 @@ public actor BoundedPageCache {
     private var currentMemoryBytes: Int = 0
     private var accessClock: UInt64 = 0
 
-    // Prefetch & cancellation tracking
-    private var inFlightTasks: [PageCacheKey: Task<ComicPageAsset, Error>] = [:]
+    // Separated demand vs speculative prefetch tracking + generation fencing
+    private var demandTasks: [PageCacheKey: (id: UUID, task: Task<ComicPageAsset, Error>)] = [:]
+    private var prefetchTasks: [PageCacheKey: (id: UUID, task: Task<ComicPageAsset, Error>)] = [:]
+    private var cacheGeneration: UInt64 = 0
     private var cancelledPrefetchCount: Int = 0
     private var lastRequestedIndexByGallery: [String: Int] = [:]
 
@@ -74,7 +76,7 @@ public actor BoundedPageCache {
             memoryEntryCount: memoryEntries.count,
             memoryBytes: currentMemoryBytes,
             diskBytes: computeDiskBytes(),
-            activePrefetchCount: inFlightTasks.count,
+            activePrefetchCount: prefetchTasks.count,
             cancelledPrefetchCount: cancelledPrefetchCount
         )
     }
@@ -88,8 +90,9 @@ public actor BoundedPageCache {
         offlineLookup: (@Sendable (String, Int) async -> ComicPageAsset?)? = nil
     ) async throws -> ComicPageAsset {
         let key = PageCacheKey(galleryID: galleryID, pageIndex: pageIndex)
+        let requestGeneration = cacheGeneration
 
-        // Compute directional prefetch window and cancel out-of-window tasks
+        // Compute directional prefetch window and cancel ONLY out-of-window speculative prefetches
         let previousIndex = lastRequestedIndexByGallery[galleryID] ?? pageIndex
         let stepDirection = pageIndex >= previousIndex ? 1 : -1
         lastRequestedIndexByGallery[galleryID] = pageIndex
@@ -104,7 +107,9 @@ public actor BoundedPageCache {
 
         // 1. Offline local file check (zero network)
         if let offlineLookup, let offlineAsset = await offlineLookup(galleryID, pageIndex) {
-            storeInMemory(key: key, asset: offlineAsset)
+            if cacheGeneration == requestGeneration {
+                storeInMemory(key: key, asset: offlineAsset)
+            }
             return offlineAsset
         }
 
@@ -124,61 +129,98 @@ public actor BoundedPageCache {
             return diskAsset
         }
 
-        // 4. Fetch (join existing in-flight task if present)
+        // 4. Fetch (join existing demand or promote existing prefetch task)
         let asset: ComicPageAsset
-        if let existing = inFlightTasks[key] {
-            asset = try await existing.value
+        if let existing = demandTasks[key] {
+            asset = try await existing.task.value
+        } else if let existingPrefetch = prefetchTasks.removeValue(forKey: key) {
+            demandTasks[key] = existingPrefetch
+            do {
+                asset = try await existingPrefetch.task.value
+                if demandTasks[key]?.id == existingPrefetch.id {
+                    demandTasks.removeValue(forKey: key)
+                }
+            } catch {
+                if demandTasks[key]?.id == existingPrefetch.id {
+                    demandTasks.removeValue(forKey: key)
+                }
+                throw error
+            }
         } else {
+            let taskID = UUID()
             let fetchTask = Task<ComicPageAsset, Error> {
                 try await service.fetchPageAsset(galleryID: galleryID, pageIndex: pageIndex)
             }
-            inFlightTasks[key] = fetchTask
+            demandTasks[key] = (taskID, fetchTask)
             do {
                 asset = try await fetchTask.value
-                inFlightTasks.removeValue(forKey: key)
+                if demandTasks[key]?.id == taskID {
+                    demandTasks.removeValue(forKey: key)
+                }
             } catch {
-                inFlightTasks.removeValue(forKey: key)
+                if demandTasks[key]?.id == taskID {
+                    demandTasks.removeValue(forKey: key)
+                }
                 throw error
             }
         }
 
-        storeInMemory(key: key, asset: asset)
-        storeOnDisk(key: key, asset: asset)
+        if cacheGeneration == requestGeneration {
+            storeInMemory(key: key, asset: asset)
+            storeOnDisk(key: key, asset: asset)
+        }
         schedulePrefetch(galleryID: galleryID, indices: windowIndices, excluding: pageIndex, service: service)
         return asset
     }
 
     public func invalidatePage(galleryID: String, pageIndex: Int) {
         let key = PageCacheKey(galleryID: galleryID, pageIndex: pageIndex)
+        cacheGeneration &+= 1
         if let removed = memoryEntries.removeValue(forKey: key) {
             currentMemoryBytes = max(0, currentMemoryBytes - removed.asset.byteCount)
+        }
+        if let pref = prefetchTasks.removeValue(forKey: key) {
+            pref.task.cancel()
+            cancelledPrefetchCount += 1
         }
         let diskURL = diskDirectory.appendingPathComponent(key.diskFilename)
         try? FileManager.default.removeItem(at: diskURL)
     }
 
     public func handleMemoryPressure() {
+        cacheGeneration &+= 1
         memoryEntries.removeAll()
         currentMemoryBytes = 0
-        for (_, task) in inFlightTasks {
-            task.cancel()
+        for (_, entry) in prefetchTasks {
+            entry.task.cancel()
             cancelledPrefetchCount += 1
         }
-        inFlightTasks.removeAll()
+        prefetchTasks.removeAll()
     }
 
     public func cancelAllPrefetches(forGallery galleryID: String? = nil) {
-        for (key, task) in inFlightTasks {
+        for (key, entry) in prefetchTasks {
             if galleryID == nil || key.galleryID == galleryID {
-                task.cancel()
-                inFlightTasks.removeValue(forKey: key)
+                entry.task.cancel()
+                prefetchTasks.removeValue(forKey: key)
                 cancelledPrefetchCount += 1
             }
         }
     }
 
     public func clearAll() {
-        handleMemoryPressure()
+        cacheGeneration &+= 1
+        memoryEntries.removeAll()
+        currentMemoryBytes = 0
+        for (_, entry) in prefetchTasks {
+            entry.task.cancel()
+            cancelledPrefetchCount += 1
+        }
+        prefetchTasks.removeAll()
+        for (_, entry) in demandTasks {
+            entry.task.cancel()
+        }
+        demandTasks.removeAll()
         if let files = try? FileManager.default.contentsOfDirectory(at: diskDirectory, includingPropertiesForKeys: nil) {
             for file in files {
                 try? FileManager.default.removeItem(at: file)
@@ -208,10 +250,10 @@ public actor BoundedPageCache {
     }
 
     private func cancelOutOfWindowTasks(galleryID: String, allowedPages: Set<Int>) {
-        for (key, task) in inFlightTasks where key.galleryID == galleryID {
+        for (key, entry) in prefetchTasks where key.galleryID == galleryID {
             if !allowedPages.contains(key.pageIndex) {
-                task.cancel()
-                inFlightTasks.removeValue(forKey: key)
+                entry.task.cancel()
+                prefetchTasks.removeValue(forKey: key)
                 cancelledPrefetchCount += 1
             }
         }
@@ -223,35 +265,49 @@ public actor BoundedPageCache {
         excluding currentIndex: Int,
         service: any ComicServiceProtocol
     ) {
+        let generation = cacheGeneration
         for idx in indices.sorted() where idx != currentIndex {
             let key = PageCacheKey(galleryID: galleryID, pageIndex: idx)
-            guard memoryEntries[key] == nil, inFlightTasks[key] == nil else { continue }
+            guard memoryEntries[key] == nil, demandTasks[key] == nil, prefetchTasks[key] == nil else { continue }
+            let taskID = UUID()
             let task = Task<ComicPageAsset, Error> {
                 try Task.checkCancellation()
                 return try await service.fetchPageAsset(galleryID: galleryID, pageIndex: idx)
             }
-            inFlightTasks[key] = task
+            prefetchTasks[key] = (taskID, task)
             Task {
                 if let loaded = try? await task.value {
-                    self.completePrefetch(key: key, asset: loaded)
+                    self.completePrefetch(key: key, taskID: taskID, generation: generation, asset: loaded)
                 } else {
-                    self.clearInFlight(key: key)
+                    self.clearPrefetch(key: key, taskID: taskID)
                 }
             }
         }
     }
 
-    private func completePrefetch(key: PageCacheKey, asset: ComicPageAsset) {
-        inFlightTasks.removeValue(forKey: key)
+    private func completePrefetch(key: PageCacheKey, taskID: UUID, generation: UInt64, asset: ComicPageAsset) {
+        if prefetchTasks[key]?.id == taskID {
+            prefetchTasks.removeValue(forKey: key)
+        }
+        guard cacheGeneration == generation else { return }
         storeInMemory(key: key, asset: asset)
         storeOnDisk(key: key, asset: asset)
     }
 
-    private func clearInFlight(key: PageCacheKey) {
-        inFlightTasks.removeValue(forKey: key)
+    private func clearPrefetch(key: PageCacheKey, taskID: UUID) {
+        if prefetchTasks[key]?.id == taskID {
+            prefetchTasks.removeValue(forKey: key)
+        }
     }
 
     private func storeInMemory(key: PageCacheKey, asset: ComicPageAsset) {
+        // Never allow a single oversized asset to exceed the configured memory budget
+        guard asset.byteCount <= maxMemoryBytes else {
+            if let existing = memoryEntries.removeValue(forKey: key) {
+                currentMemoryBytes = max(0, currentMemoryBytes - existing.asset.byteCount)
+            }
+            return
+        }
         accessClock += 1
         if let existing = memoryEntries[key] {
             currentMemoryBytes = max(0, currentMemoryBytes - existing.asset.byteCount)
@@ -259,7 +315,7 @@ public actor BoundedPageCache {
         memoryEntries[key] = MemoryEntry(asset: asset, lastAccessTick: accessClock)
         currentMemoryBytes += asset.byteCount
 
-        while currentMemoryBytes > maxMemoryBytes, memoryEntries.count > 1 {
+        while currentMemoryBytes > maxMemoryBytes, !memoryEntries.isEmpty {
             guard let lruKey = memoryEntries.min(by: { $0.value.lastAccessTick < $1.value.lastAccessTick })?.key else {
                 break
             }
