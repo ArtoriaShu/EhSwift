@@ -1,0 +1,51 @@
+{
+  "name": "EhSwift",
+  "identifier": "io.github.artoriashu.ehswift.source",
+  "subtitle": "Native iOS & iPadOS E-Hentai / ExHentai Reader",
+  "description": "Official SideStore / AltStore / Feather source for EhSwift — a native SwiftUI + UIKit (Swift 6) E-Hentai & ExHentai client with zero third-party dependencies.",
+  "iconURL": "https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
+  "website": "https://github.com/ArtoriaShu/EhSwift",
+  "tintColor": "#2B7A78",
+  "featuredApps": [
+    "com.example.ehswift"
+  ],
+  "apps": [
+    {
+      "name": "EhSwift",
+      "bundleIdentifier": "com.example.ehswift",
+      "developerName": "ArtoriaShu",
+      "subtitle": "Native SwiftUI + UIKit E-Hentai / ExHentai reader",
+      "localizedDescription": "EhSwift is a clean-room, native iPhone & iPad E-Hentai / ExHentai client written in Swift 6 with zero third-party dependencies.\n\n• Adaptive iPhone & iPad navigation with Detailed List, Compact Grid, and Waterfall layouts\n• UIKit compositional reader with RTL, LTR, Vertical Webtoon, Dual-Page Spreads, zoom, tap zones, and auto-read\n• Full browse, search, 10-category filter, image search, cloud favorites sync, offline CBZ downloads, and JSON backup\n• Optional runtime Chinese tag translations (EhTagTranslation), Face ID lock, and privacy blur",
+      "iconURL": "https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/App/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
+      "tintColor": "#2B7A78",
+      "category": "books",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSFaceIDUsageDescription": "Use Face ID to unlock your private reading session."
+        }
+      },
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "2",
+          "date": "2026-12-02T05:52:10Z",
+          "localizedDescription": "• Fixed category/search filtering (Western category mapping, f_cats passthrough, -exclude, exact match, cursor pagination)\n• Completed Simplified Chinese, Traditional Chinese, Japanese, and English localization & VoiceOver support\n• Added custom app icons (Light/Dark/Tinted)\n• Hardened app lock, privacy overlay window, session isolation, download concurrency, and streaming CBZ/ZIP handling",
+          "downloadURL": "https://github.com/ArtoriaShu/EhSwift/releases/download/v1.0.1/EhSwift-v1.0.1-unsigned.ipa",
+          "size": 11344374,
+          "minOSVersion": "18.0"
+        },
+        {
+          "version": "1.0",
+          "buildVersion": "1",
+          "date": "2026-12-02T03:57:02Z",
+          "localizedDescription": "Initial public release of EhSwift with native SwiftUI + UIKit reader, E-Hentai / ExHentai browsing, 10-folder favorites, offline downloads, CBZ export/import, and runtime Chinese tag translations.",
+          "downloadURL": "https://github.com/ArtoriaShu/EhSwift/releases/download/v1.0.0/EhSwift-v1.0.0-unsigned.ipa",
+          "size": 2858446,
+          "minOSVersion": "18.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}

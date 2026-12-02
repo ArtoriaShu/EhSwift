@@ -62,7 +62,36 @@ EhSwift/
 
 ---
 
-## Build & Run
+## Free Installation & Auto-Signing (No Mac Required)
+
+No paid Apple Developer account and no daily computer connection required. Anyone with an iPhone or iPad (`iOS 18.0+`) can install **EhSwift**, receive updates, and auto-refresh the 7-day free signature directly on-device using **SideStore**:
+
+### Universal Source URL (SideStore / AltStore / LiveContainer / Feather)
+
+```text
+https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/apps.json
+```
+
+### One-Time Setup (~5 Minutes)
+
+1. **Install a Local Loopback VPN (Free on App Store):** Install [**LocalDevVPN**](https://apps.apple.com/app/localdevvpn/id6755608044) from the App Store and connect once to create the local loopback VPN profile (local-only, no external traffic routing).
+2. **Install SideStore Once (Windows / Linux / macOS):** Follow the [SideStore docs](https://docs.sidestore.io) using the cross-platform **iloader** utility with your free Apple ID to install **SideStore** and its pairing file. After this one-time step, no computer is needed for updates or renewals.
+3. **Trust & Enable Developer Mode:** On your device, trust your Apple ID profile in **Settings → General → VPN & Device Management**, and enable **Settings → Privacy & Security → Developer Mode**.
+4. **Add Source & Install EhSwift:** Enable LocalDevVPN, open **SideStore → Sources**, add the `apps.json` URL above, and install **EhSwift**. Future releases will appear directly inside SideStore as one-tap updates.
+5. **Import the Auto-Refresh Shortcut (Automate 7-Day Renewal):**
+   - Open this signed shortcut link in iOS Safari and tap the downloaded file to add it to Apple Shortcuts: [**EhSwift-Auto-Refresh.shortcut**](https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/shortcuts/EhSwift-Auto-Refresh.shortcut).
+   - Open the imported shortcut to verify:
+     - Because SideStore is signed with each user's personal Apple ID Team ID, if the SideStore step shows *Unknown Action*, delete that step and add **SideStore → Refresh All Apps** in its place.
+     - **(Optional)** If you normally keep a proxy VPN such as **Shadowrocket** enabled, iOS only allows one active VPN at a time—follow the comment at the end of the shortcut to add a reconnect action (e.g., *Shadowrocket → Connect*) so your proxy automatically resumes after refreshing.
+   - In **Shortcuts → Automation → New Personal Automation**, choose a trigger such as **Charger (Is Connected)** or **Time of Day** (e.g., daily or every few days), set it to **Run Immediately** (disable *Ask Before Running*), and run `EhSwift-Auto-Refresh` (it only runs when connected to Wi-Fi).
+
+> **Notes**
+> - A free personal Apple ID allows up to 3 active sideloaded apps (`SideStore` + `EhSwift` use 2 slots, and `EhSwift` uses only 1 App ID). To bypass the 3-app limit, pair SideStore with **LiveContainer**.
+> - Releases are built automatically in the cloud via GitHub Actions (`.github/workflows/release-ipa.yml`), which packages the unsigned `.ipa`, publishes to GitHub Releases, and updates `apps.json` with zero local Mac dependency.
+
+---
+
+## Build & Run (Developers)
 
 ### 1. Run Unit Tests (`SwiftPM`)
 

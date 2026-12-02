@@ -62,7 +62,36 @@ EhSwift/
 
 ---
 
-## 编译与运行
+## 免费免电脑安装与自动续签（推荐，无需 Mac）
+
+无需付费开发者账号，日常也不需要 Mac 或任何电脑，所有 iPhone / iPad（`iOS 18.0+`）用户均可使用 **SideStore + 自动续签** 免费安装并接收版本更新：
+
+### 软件源地址（兼容 SideStore / AltStore / LiveContainer / Feather）
+
+```text
+https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/apps.json
+```
+
+### 一次性配置步骤（约 5 分钟）
+
+1. **安装本地回环 VPN（App Store 免费）**：在 iPhone / iPad 的 App Store 安装 [**LocalDevVPN**](https://apps.apple.com/app/localdevvpn/id6755608044)，打开一次并连接以初始化本地回环 VPN 配置（纯本地回环，不走外网代理）。
+2. **首次安装 SideStore（仅需一次电脑，支持 Windows / Linux / macOS）**：参考 [SideStore 官方文档](https://docs.sidestore.io) 使用跨平台安装器 **iloader** 连接手机，登录你自己的免费 Apple ID，一键安装 **SideStore**（会自动配置好配对文件，完成后即可拔线，日常不再需要电脑）。
+3. **开启开发者权限**：前往手机 **设置 → 通用 → VPN 与设备管理** 信任你的 Apple ID 证书，并开启 **设置 → 隐私与安全性 → 开发者模式**。
+4. **订阅软件源并安装 EhSwift**：打开 LocalDevVPN → 打开 SideStore → 在 **Sources（源）** 中添加上面的 `apps.json` 链接 → 直接安装 **EhSwift**。以后本仓库发布新版本时，可直接在 SideStore 内一键更新。
+5. **导入自动续签快捷指令（解决免费账号 7 天过期）**：
+   - 用 iPhone Safari 点击下载已签名的快捷指令文件：[**EhSwift-Auto-Refresh.shortcut**](https://raw.githubusercontent.com/ArtoriaShu/EhSwift/main/shortcuts/EhSwift-Auto-Refresh.shortcut)，下载后点击文件即可直接添加到「快捷指令」App。
+   - 打开导入的快捷指令检查：
+     - 因为每位用户的 SideStore 使用自己的 Apple ID 签名，若其中 `SideStore` 那一步显示「未知操作」，删掉该步后搜索添加 **SideStore → Refresh All Apps（刷新所有应用）** 即可。
+     - **（可选）** 如果你平时常驻 **Shadowrocket（小火箭）** 等代理软件，因 iOS 同一时间只能开 1 个 VPN，可在快捷指令末尾按注释提示加一步「Shadowrocket → 打开连接」，续签完自动恢复代理。
+   - 打开 iOS **快捷指令 → 自动化 → 创建个人自动化**，触发条件选 **充电器（连接电源时）** 或 **特定时间**（如每天/每 3 天凌晨），设为 **立即运行**（关闭「运行前询问」），选择刚才导入的 `EhSwift-Auto-Refresh` 即可（仅在连接 Wi-Fi 时执行）。
+
+> **提示**
+> - 免费个人 Apple ID 最多同时激活 3 个侧载应用（`SideStore` + `EhSwift` 占用 2 个，且 `EhSwift` 仅消耗 1 个 App ID）。如需安装更多应用，可使用 **LiveContainer + SideStore** 组合突破 3 应用上限。
+> - 本仓库通过 GitHub Actions（`.github/workflows/release-ipa.yml`）在云端自动构建无签名 `.ipa`、发布到 GitHub Releases 并自动更新 `apps.json`，发版与安装全程不依赖本机 Mac。
+
+---
+
+## 编译与运行（开发者）
 
 ### 1. 运行核心单元测试（`SwiftPM`）
 

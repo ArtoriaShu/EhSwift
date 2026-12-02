@@ -1,0 +1,191 @@
+name: Release IPA & Update Source
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave empty to use v<MARKETING_VERSION>)"
+        required: false
+        default: ""
+      release_notes:
+        description: "Optional release notes for GitHub Release and apps.json"
+        required: false
+        default: ""
+      publish_release:
+        description: "Publish GitHub Release and update apps.json on main"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Show Xcode toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run ComicCore unit tests
+        working-directory: Packages/ComicCore
+        run: swift test
+
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild build \
+            -project ios-comic-client.xcodeproj \
+            -scheme ios-comic-client \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA and inspect metadata
+        id: pkg
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ios-comic-client.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Built app bundle not found at $APP_PATH" >&2
+            exit 1
+          fi
+
+          PLIST="$APP_PATH/Info.plist"
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST")
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")
+          BUILD_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$PLIST" 2>/dev/null || echo "18.0")
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          IPA_NAME="EhSwift-${TAG}-unsigned.ipa"
+          mkdir -p build/ipa/Payload build/dist
+          rm -rf build/ipa/Payload/ios-comic-client.app
+          cp -R "$APP_PATH" build/ipa/Payload/
+          rm -rf build/ipa/Payload/ios-comic-client.app/_CodeSignature
+
+          (cd build/ipa && zip -qr "../dist/${IPA_NAME}" Payload)
+          (cd build/dist && shasum -a 256 "${IPA_NAME}" > SHA256SUMS.txt)
+
+          IPA_SIZE=$(stat -f%z "build/dist/${IPA_NAME}")
+          RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPA_NAME}"
+
+          {
+            echo "tag=${TAG}"
+            echo "ipa_name=${IPA_NAME}"
+            echo "ipa_path=build/dist/${IPA_NAME}"
+            echo "sha_path=build/dist/SHA256SUMS.txt"
+            echo "bundle_id=${BUNDLE_ID}"
+            echo "version=${VERSION}"
+            echo "build_version=${BUILD_VERSION}"
+            echo "min_os=${MIN_OS}"
+            echo "size=${IPA_SIZE}"
+            echo "release_date=${RELEASE_DATE}"
+            echo "download_url=${DOWNLOAD_URL}"
+          } >> "$GITHUB_OUTPUT"
+
+          cat build/dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EhSwift-${{ steps.pkg.outputs.tag }}-unsigned
+          path: |
+            ${{ steps.pkg.outputs.ipa_path }}
+            ${{ steps.pkg.outputs.sha_path }}
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          IPA_PATH: ${{ steps.pkg.outputs.ipa_path }}
+          SHA_PATH: ${{ steps.pkg.outputs.sha_path }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" "$SHA_PATH" --clobber
+          else
+            if [ -n "$INPUT_NOTES" ]; then
+              printf '%s\n' "$INPUT_NOTES" > build/release-notes.md
+              gh release create "$TAG" "$IPA_PATH" "$SHA_PATH" \
+                --title "EhSwift ${TAG}" \
+                --notes-file build/release-notes.md
+            else
+              gh release create "$TAG" "$IPA_PATH" "$SHA_PATH" \
+                --title "EhSwift ${TAG}" \
+                --generate-notes
+            fi
+          fi
+
+      - name: Update apps.json on main for SideStore / AltStore / Feather
+        if: github.event_name == 'push' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          BUNDLE_ID: ${{ steps.pkg.outputs.bundle_id }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          BUILD_VERSION: ${{ steps.pkg.outputs.build_version }}
+          MIN_OS: ${{ steps.pkg.outputs.min_os }}
+          IPA_SIZE: ${{ steps.pkg.outputs.size }}
+          RELEASE_DATE: ${{ steps.pkg.outputs.release_date }}
+          DOWNLOAD_URL: ${{ steps.pkg.outputs.download_url }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '%s\n' "$INPUT_NOTES" > build/source-notes.txt
+          else
+            gh release view "$TAG" --json body --jq '.body // ""' > build/source-notes.txt || true
+          fi
+
+          git fetch origin main
+          git checkout -B main origin/main
+
+          python3 scripts/update_source_json.py \
+            --source apps.json \
+            --bundle-id "$BUNDLE_ID" \
+            --version "$VERSION" \
+            --build-version "$BUILD_VERSION" \
+            --date "$RELEASE_DATE" \
+            --download-url "$DOWNLOAD_URL" \
+            --size "$IPA_SIZE" \
+            --min-os "$MIN_OS" \
+            --description-file build/source-notes.txt
+
+          if git diff --quiet apps.json; then
+            echo "apps.json is already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps.json
+          git commit -m "chore(release): update apps.json for ${TAG} [skip ci]"
+          git pull --rebase origin main
+          git push origin main
