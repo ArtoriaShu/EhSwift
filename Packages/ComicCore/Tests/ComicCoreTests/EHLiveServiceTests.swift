@@ -30,6 +30,56 @@ struct EHLiveServiceTests {
         #expect(EHHTMLParser.parseCatalog(html: singularHTML).totalCountEstimate == 1)
     }
 
+    @Test("Watched distinguishes an empty subscription list, an expired session, and a page with more results")
+    func watchedFeedStates() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WatchedFeedURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let service = EHLiveService(
+            credentialStore: InMemoryCredentialStore(),
+            session: session,
+            pageCache: EHPageCache(directoryURL: cacheDirectory)
+        )
+
+        func fetchWatched(cursor: String? = nil) async throws -> GalleryPageResult {
+            try await service.fetchGalleries(
+                source: .watched,
+                filter: SearchFilter(),
+                toplistTimeframe: .allTime,
+                cursor: cursor,
+                pageSize: 10,
+                blockRules: []
+            )
+        }
+
+        await #expect(throws: ComicServiceError.unauthorized) {
+            try await fetchWatched()
+        }
+
+        try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "expired", username: "Test"))
+        await #expect(throws: ComicServiceError.sessionExpired) {
+            try await fetchWatched()
+        }
+
+        try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", username: "Test"))
+        let noTags = try await fetchWatched()
+        #expect(noTags.items.isEmpty)
+        #expect(noTags.hasNoWatchedTags)
+
+        let emptyPage = try await fetchWatched(cursor: "100")
+        #expect(emptyPage.items.isEmpty)
+        #expect(!emptyPage.hasNoWatchedTags)
+        #expect(emptyPage.nextCursor == "99")
+
+        let nextPage = try await fetchWatched(cursor: emptyPage.nextCursor)
+        #expect(nextPage.items.map(\.id) == ["98"])
+        #expect(nextPage.items.first?.isWatched == true)
+    }
+
     @Test("EHHTMLParser parses detail /s/ page links, comments, and refuses to bypass Content Warning")
     func parseDetailAndContentWarning() {
         let detailHTML = """
@@ -902,4 +952,54 @@ struct EHLiveServiceTests {
         let asset = try await service.fetchPageAsset(galleryID: first.id, pageIndex: 0)
         #expect(asset.byteCount > 1024)
     }
+}
+
+private final class WatchedFeedURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "e-hentai.org",
+              request.value(forHTTPHeaderField: "Cookie")?.contains("ipb_member_id=1") == true else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let html: String
+        switch (url.path, url.query()) {
+        case ("/mytags", "tagset=1"):
+            html = request.value(forHTTPHeaderField: "Cookie")?.contains("ipb_pass_hash=valid") == true
+                ? "<h1>My Tags</h1>"
+                : "<p>This page requires you to log on.</p>"
+        case ("/watched", "f_cats=0"):
+            html = """
+            <div class="searchwarn"><p>You do not have any watched tags. <a href="/mytags">My Tags</a></p></div>
+            <p>No hits found</p>
+            """
+        case ("/watched", "f_cats=0&next=100"):
+            html = """
+            <a id="unext" href="https://e-hentai.org/watched?f_cats=0&amp;next=99">Next</a>
+            <p>No unfiltered results in this page range.</p>
+            """
+        case ("/watched", "f_cats=0&next=99"):
+            html = """
+            <table class="itg gltc"><tr>
+              <td><div class="cn ct9">Non-H</div></td>
+              <td><img data-src="https://ehgt.org/sample.webp" /></td>
+              <td><a href="https://e-hentai.org/g/98/abcdef0123/"><div class="glink">Sample gallery</div></a></td>
+            </tr></table>
+            """
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(html.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

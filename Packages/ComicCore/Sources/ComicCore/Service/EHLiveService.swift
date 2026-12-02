@@ -369,7 +369,17 @@ public actor EHLiveService: ComicServiceProtocol {
             isToplist: source == .toplist
         )
         guard !parsed.refs.isEmpty else {
-            return GalleryPageResult(items: [], nextCursor: nil, totalCount: 0, sourceMode: mode)
+            if source == .watched, let creds, EHHTMLParser.hasNoWatchedTags(html: html) {
+                // The watched endpoint also shows this warning to guests. Check the session on My Tags.
+                do {
+                    _ = try await fetchMyTags(tagSetNo: 1, credentials: creds)
+                } catch ComicServiceError.unauthorized {
+                    throw ComicServiceError.sessionExpired
+                }
+                return GalleryPageResult(items: [], nextCursor: nil, totalCount: 0, sourceMode: mode, hasNoWatchedTags: true)
+            }
+            let nextCursor = source == .watched ? parsed.nextCursor : nil
+            return GalleryPageResult(items: [], nextCursor: nextCursor, totalCount: 0, sourceMode: mode)
         }
 
         let rankOffset = (toplistPageIndex ?? 0) * 50
@@ -1476,12 +1486,19 @@ public actor EHLiveService: ComicServiceProtocol {
     /// Fetch E-Hentai cloud My Tags (`mytags`) watched/hidden tag list.
     public func fetchMyTags(tagSetNo: Int = 1) async throws -> MyTagsPageData {
         guard let creds = await loadSession() else { throw ComicServiceError.unauthorized }
+        return try await fetchMyTags(tagSetNo: tagSetNo, credentials: creds)
+    }
+
+    private func fetchMyTags(tagSetNo: Int, credentials creds: EHSessionCredentials) async throws -> MyTagsPageData {
         guard let url = URL(string: "https://\(creds.host)/mytags?tagset=\(max(1, tagSetNo))") else {
             throw ComicServiceError.unknown("Invalid mytags URL")
         }
         let (html, statusCode) = try await fetchText(url: url, credentials: creds)
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw ComicServiceError.serviceBlocked(reason: "My Tags returned HTTP \(statusCode).")
         }
         return EHHTMLParser.parseMyTagsPage(html: html)
     }

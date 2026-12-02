@@ -282,19 +282,29 @@ public final class AppStore {
                 self.totalResultCount = page.totalCount
                 self.isLoadingMore = false
                 if combined.isEmpty {
-                    let msg = currentSource == .watched
-                        ? l10n.t(
+                    let msg: String
+                    if page.hasNoWatchedTags {
+                        msg = l10n.t(
+                            en: "Add a watched tag in Settings → Account → My Tags and make sure its tag set is enabled on the site.",
+                            zhHans: "请在「设置 → 账号 → 我的标签」添加关注标签，并确认该标签组已在网站上启用。",
+                            zhHant: "請在「設定 → 帳號 → 我的標籤」新增關注標籤，並確認該標籤組已在網站上啟用。",
+                            ja: "「設定 → アカウント → マイタグ」でウォッチタグを追加し、サイトでそのタグセットが有効か確認してください。"
+                        )
+                    } else if currentSource == .watched {
+                        msg = l10n.t(
                             en: "No galleries match your watched tags and active filters.",
                             zhHans: "没有符合当前关注标签和筛选条件的画廊。",
                             zhHant: "沒有符合目前關注標籤與篩選條件的畫廊。",
                             ja: "ウォッチタグと現在のフィルターに一致するギャラリーはありません。"
                         )
-                        : l10n.t(
+                    } else {
+                        msg = l10n.t(
                             en: "No galleries match the current search and filters.",
                             zhHans: "没有符合当前搜索和筛选条件的画廊。",
                             zhHant: "沒有符合目前搜尋與篩選條件的畫廊。",
                             ja: "現在の検索・フィルター条件に一致するギャラリーはありません。"
                         )
+                    }
                     self.browseState = .empty(msg)
                 } else {
                     self.browseState = .loaded(combined)
@@ -1488,6 +1498,9 @@ public final class AppStore {
                 weight: weight,
                 tagSetNo: tagSetNo
             )
+            if feedSource == .watched, settings.serviceMode == .authorizedProduction {
+                Task { await loadBrowse(reset: true) }
+            }
             showToast(l10n.t(en: "Added \(tag) to My Tags", zhHans: "已添加「\(tag)」到我的标签", zhHant: "已新增「\(tag)」到我的標籤", ja: "「\(tag)」をマイタグに追加しました"))
             return .success(data)
         } catch let err as ComicServiceError {
@@ -1500,6 +1513,9 @@ public final class AppStore {
     public func deleteMyTag(tagID: Int, tagSetNo: Int = 1) async -> Result<MyTagsPageData, ComicServiceError> {
         do {
             let data = try await liveService.deleteMyTag(tagID: tagID, tagSetNo: tagSetNo)
+            if feedSource == .watched, settings.serviceMode == .authorizedProduction {
+                Task { await loadBrowse(reset: true) }
+            }
             showToast(l10n.t(en: "Removed tag from My Tags", zhHans: "已从我的标签移除", zhHant: "已從我的標籤移除", ja: "マイタグから削除しました"))
             return .success(data)
         } catch let err as ComicServiceError {

@@ -178,7 +178,7 @@ public enum EHHTMLParser {
         if html.contains("Your IP address has been temporarily banned") {
             return .rateLimited(retryAfterSeconds: 60)
         }
-        if html.contains("This page requires you to log on") {
+        if statusCode == 401 || html.contains("This page requires you to log on") {
             return .unauthorized
         }
         if html.contains("Gallery not found") || html.contains("This gallery has been removed or is unavailable") {
@@ -191,6 +191,13 @@ public enum EHHTMLParser {
     }
 
     // MARK: - Catalog Page Parsing (Direct HTML Metadata Extraction — Zero gdata Needed)
+
+    static func hasNoWatchedTags(html: String) -> Bool {
+        html.range(
+            of: #"(?is)<div\b[^>]*class="[^"]*\bsearchwarn\b[^"]*"[^>]*>\s*<p\b[^>]*>\s*You do not have any watched tags\b"#,
+            options: .regularExpression
+        ) != nil
+    }
 
     public static func parseCatalog(
         html: String,

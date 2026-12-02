@@ -776,12 +776,20 @@ public struct GalleryPageResult: Sendable, Equatable {
     public let nextCursor: String?
     public let totalCount: Int
     public let sourceMode: ServiceMode
+    public let hasNoWatchedTags: Bool
 
-    public init(items: [GallerySummary], nextCursor: String?, totalCount: Int, sourceMode: ServiceMode) {
+    public init(
+        items: [GallerySummary],
+        nextCursor: String?,
+        totalCount: Int,
+        sourceMode: ServiceMode,
+        hasNoWatchedTags: Bool = false
+    ) {
         self.items = items
         self.nextCursor = nextCursor
         self.totalCount = totalCount
         self.sourceMode = sourceMode
+        self.hasNoWatchedTags = hasNoWatchedTags
     }
 }
 
