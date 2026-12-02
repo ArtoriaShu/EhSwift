@@ -1,18 +1,18 @@
 # EhSwift
 
-A clean-room, native **iPhone & iPad** E-Hentai / ExHentai client built with **SwiftUI + targeted UIKit (`Swift 6`)** and **zero third-party dependencies**.
+**English** | [简体中文](README_zh.md)
 
-基于 **SwiftUI + UIKit（Swift 6）** 原生编写、零第三方依赖的 iPhone & iPad **E-Hentai / ExHentai** 阅读客户端。
+A clean-room, native **iPhone & iPad** E-Hentai / ExHentai client built with **SwiftUI + targeted UIKit (`Swift 6`)** and **zero third-party dependencies**.
 
 ---
 
-## Features / 核心功能
+## Features
 
 - **Native iOS & iPadOS Ergonomics**
-  - Adaptive navigation: iPhone `TabView` / iPad `NavigationSplitView`, multi-density catalog layouts (Detailed List, Compact Grid, Waterfall), and smooth scroll-hysteresis chrome.
+  - Adaptive navigation with iPhone `TabView` and iPad `NavigationSplitView`, multi-density catalog layouts (Detailed List, Compact Grid, Waterfall), and smooth scroll-hysteresis chrome.
   - Liquid Glass chrome on iOS 26+ with automatic `.ultraThinMaterial` and Reduce Transparency / Reduce Motion accessibility fallbacks on iOS 18–25.
 - **Browse, Feeds & Advanced Search**
-  - Front Page, Watched, Popular, and Toplist (with timeframe & numeric `ptt` pagination).
+  - Front Page, Watched, Popular, and Toplist (with timeframe selector and numeric `ptt` pagination).
   - 10-category bitmask filter sheet (long-press to solo), page bounds, minimum rating, date seek, image similarity search, search history, saved Quick Searches, and client-side block rules (title / uploader / tag).
 - **UIKit Compositional Reader**
   - Unified `UICollectionViewCompositionalLayout` + `UIScrollView` pinch-to-zoom reader supporting Right-to-Left, Left-to-Right, Vertical Webtoon, and Dual-Page Spreads (RTL / LTR).
@@ -23,16 +23,16 @@ A clean-room, native **iPhone & iPad** E-Hentai / ExHentai client built with **S
 - **Offline Downloads, CBZ & Backup**
   - User-initiated offline download queue with pause/resume/cancel/retry, configurable concurrency & delay, automatic 509 quota circuit-breaker, storage quota management, CBZ/ZIP export & local import, and JSON library backup/restore.
 - **Runtime Chinese Tag Translations (`EhTagTranslation`)**
-  - Optional Chinese tag display and bilingual reverse autocomplete (e.g. searching Chinese tags directly generates canonical `namespace:"tag$"` tokens).
+  - Optional Chinese tag display and bilingual reverse autocomplete (typing Chinese tags generates canonical `namespace:"tag$"` search tokens).
   - **Not bundled in the app binary**: downloaded on-device at runtime from [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) (`CC BY-NC-SA 3.0`) via jsDelivr / GitHub Releases, cached locally in Application Support, and auto-refreshed every 3 days when enabled.
 - **Privacy & Localization**
   - Built-in Face ID / Touch ID app lock, `scenePhase` app-switcher privacy blur (covering both library and reader), and redacted diagnostic logging (`LogRedactor`).
-  - Live multi-language UI switcher: System, English, 简体中文, 繁體中文, 日本語.
+  - Live multi-language UI switcher: System, English, Simplified Chinese, Traditional Chinese, and Japanese.
   - Built-in offline **Mock Mode** (synthetic fixtures) for safe UI testing without signing in.
 
 ---
 
-## Project Structure / 项目结构
+## Project Structure
 
 ```text
 EhSwift/
@@ -54,7 +54,7 @@ EhSwift/
 
 ---
 
-## Requirements / 环境要求
+## Requirements
 
 - **macOS** with **Xcode 16+** (Swift 6)
 - **Deployment Target:** `iOS 18.0+` / `iPadOS 18.0+`
@@ -62,7 +62,7 @@ EhSwift/
 
 ---
 
-## Build & Run / 编译与运行
+## Build & Run
 
 ### 1. Run Unit Tests (`SwiftPM`)
 
@@ -98,7 +98,7 @@ xcodebuild build \
 
 ---
 
-## Security & Compliance Notes / 安全与合规说明
+## Security & Compliance Notes
 
 - **Strict HTTPS & System ATS:** No TLS certificate validation bypasses, no domain fronting, no CAPTCHA/Cloudflare/anti-bot bypasses, and no silent content-warning overrides.
 - **Explicit User Control:** Defaults to offline Mock Mode until the user switches to Live E-Hentai mode; sign-in uses an explicit, user-visible ephemeral WebView.
@@ -106,7 +106,7 @@ xcodebuild build \
 
 ---
 
-## Credits & License / 致谢与许可
+## Credits & License
 
 - **License:** [GNU General Public License v3.0](LICENSE)
 - **Tag Translations:** Runtime Chinese tag translation data is sourced from [EhTagTranslation/Database](https://github.com/EhTagTranslation/Database) under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/).
