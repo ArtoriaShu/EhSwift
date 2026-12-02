@@ -1111,7 +1111,11 @@ public actor EHLiveService: ComicServiceProtocol {
         }
         let (html, statusCode) = try await fetchText(url: url, credentials: creds)
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
+            if blocked == .unauthorized { throw ComicServiceError.sessionExpired }
             throw blocked
+        }
+        guard (200..<300).contains(statusCode) else {
+            throw ComicServiceError.serviceBlocked(reason: "Image viewing limits returned HTTP \(statusCode).")
         }
         guard let limits = EHHTMLParser.parseImageLimits(html: html) else {
             throw ComicServiceError.unknown("Could not parse image limits from home.php.")
@@ -1138,7 +1142,7 @@ public actor EHLiveService: ComicServiceProtocol {
         if let rejection = EHHTMLParser.extractServerRejectionMessage(from: html) {
             throw ComicServiceError.serviceBlocked(reason: rejection)
         }
-        guard let limits = EHHTMLParser.parseImageLimits(html: html) else {
+        guard let limits = EHHTMLParser.parseImageLimits(html: html), limits.ipStatus == nil else {
             throw ComicServiceError.unknown("Could not parse updated image limits after reset.")
         }
         return limits

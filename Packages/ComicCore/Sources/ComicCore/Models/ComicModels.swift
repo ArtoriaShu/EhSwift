@@ -326,22 +326,29 @@ public struct GalleryArchiveInfo: Codable, Sendable, Hashable {
 }
 
 public struct ImageLimitsInfo: Codable, Sendable, Hashable {
-    public let currentUsage: Int
-    public let maxLimit: Int
-    public let resetCostGP: Int
+    public enum IPStatus: String, Codable, Sendable {
+        case normal
+        case reducedResolution
+    }
+
+    public let currentUsage: Int?
+    public let maxLimit: Int?
+    public let resetCostGP: Int?
+    public let ipStatus: IPStatus?
     public let currentGP: String?
     public let currentCredits: String?
     public let fetchedAt: Date
 
     public var usageFraction: Double {
-        guard maxLimit > 0 else { return 0 }
+        guard let currentUsage, let maxLimit, maxLimit > 0 else { return 0 }
         return min(max(Double(currentUsage) / Double(maxLimit), 0), 1)
     }
 
     public init(
-        currentUsage: Int,
-        maxLimit: Int,
-        resetCostGP: Int,
+        currentUsage: Int?,
+        maxLimit: Int?,
+        resetCostGP: Int?,
+        ipStatus: IPStatus? = nil,
         currentGP: String? = nil,
         currentCredits: String? = nil,
         fetchedAt: Date = Date()
@@ -349,6 +356,7 @@ public struct ImageLimitsInfo: Codable, Sendable, Hashable {
         self.currentUsage = currentUsage
         self.maxLimit = maxLimit
         self.resetCostGP = resetCostGP
+        self.ipStatus = ipStatus
         self.currentGP = currentGP
         self.currentCredits = currentCredits
         self.fetchedAt = fetchedAt

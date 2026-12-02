@@ -30,10 +30,10 @@ struct EHLiveServiceTests {
         #expect(EHHTMLParser.parseCatalog(html: singularHTML).totalCountEstimate == 1)
     }
 
-    @Test("Watched distinguishes an empty subscription list, an expired session, and a page with more results")
-    func watchedFeedStates() async throws {
+    @Test("Authenticated reads distinguish an expired session, empty watched tags, pagination, and IP quota")
+    func authenticatedReadStates() async throws {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WatchedFeedURLProtocol.self]
+        config.protocolClasses = [AccountFixtureURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
@@ -64,8 +64,17 @@ struct EHLiveServiceTests {
         await #expect(throws: ComicServiceError.sessionExpired) {
             try await fetchWatched()
         }
+        await #expect(throws: ComicServiceError.sessionExpired) {
+            try await service.fetchImageLimits()
+        }
 
         try await service.saveSession(EHSessionCredentials(memberID: "1", passHash: "valid", username: "Test"))
+        let quota = try await service.fetchImageLimits()
+        #expect(quota.ipStatus == .normal)
+        #expect(quota.currentUsage == nil)
+        #expect(quota.maxLimit == nil)
+        #expect(quota.resetCostGP == nil)
+
         let noTags = try await fetchWatched()
         #expect(noTags.items.isEmpty)
         #expect(noTags.hasNoWatchedTags)
@@ -78,6 +87,43 @@ struct EHLiveServiceTests {
         let nextPage = try await fetchWatched(cursor: emptyPage.nextCursor)
         #expect(nextPage.items.map(\.id) == ["98"])
         #expect(nextPage.items.first?.isWatched == true)
+    }
+
+    @Test("Quota parser handles the account layout and IP resolution restriction")
+    func parseQuotaLayouts() throws {
+        let accountHTML = """
+        <div class="homebox">
+          <h2>Image Limits</h2>
+          <p><strong>145</strong> / <strong>5,000</strong></p>
+          <p>The reset would cost <strong>1,250</strong> GP.</p>
+          <form><p><input name="reset_imagelimit" value="Reset Quota"></p></form>
+        </div>
+        """
+        let account = try #require(EHHTMLParser.parseImageLimits(html: accountHTML))
+        #expect(account.currentUsage == 145)
+        #expect(account.maxLimit == 5000)
+        #expect(account.resetCostGP == 1250)
+        #expect(account.ipStatus == nil)
+
+        let restrictedHTML = """
+        <div class="homebox">
+          <h2>Image Limits</h2>
+          <p>Due to a high request rate, your IP is currently restricted to lower-resolution images.</p>
+          <p>Unlock account quota for <strong>20,000</strong> GP.</p>
+          <form><p><input name="reset_imagelimit" value="Unlock Quota"></p></form>
+        </div>
+        """
+        let restricted = try #require(EHHTMLParser.parseImageLimits(html: restrictedHTML))
+        #expect(restricted.ipStatus == .reducedResolution)
+        #expect(restricted.resetCostGP == nil)
+
+        let missingCostHTML = "<div class=\"homebox\"><p><b>0</b> towards a limit of <b>5,000</b></p></div>"
+        let missingCost = try #require(EHHTMLParser.parseImageLimits(html: missingCostHTML))
+        #expect(missingCost.currentUsage == 0)
+        #expect(missingCost.maxLimit == 5000)
+        #expect(missingCost.resetCostGP == nil)
+
+        #expect(EHHTMLParser.parseImageLimits(html: "<div class=\"homebox\"><h2>Image Limits</h2></div>") == nil)
     }
 
     @Test("EHHTMLParser parses detail /s/ page links, comments, and refuses to bypass Content Warning")
@@ -954,13 +1000,13 @@ struct EHLiveServiceTests {
     }
 }
 
-private final class WatchedFeedURLProtocol: URLProtocol, @unchecked Sendable {
+private final class AccountFixtureURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, url.host == "e-hentai.org",
+        guard request.httpMethod == "GET", let url = request.url, url.host == "e-hentai.org",
               request.value(forHTTPHeaderField: "Cookie")?.contains("ipb_member_id=1") == true else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -968,6 +1014,16 @@ private final class WatchedFeedURLProtocol: URLProtocol, @unchecked Sendable {
 
         let html: String
         switch (url.path, url.query()) {
+        case ("/home.php", nil):
+            html = request.value(forHTTPHeaderField: "Cookie")?.contains("ipb_pass_hash=valid") == true
+                ? """
+                <div class="homebox">
+                  <h2>Image Limits</h2>
+                  <p>Unlock account quota for <strong>20,000</strong> GP.</p>
+                  <form><p><input name="reset_imagelimit" value="Unlock Quota"></p></form>
+                </div>
+                """
+                : "<p>This page requires you to log on.</p>"
         case ("/mytags", "tagset=1"):
             html = request.value(forHTTPHeaderField: "Cookie")?.contains("ipb_pass_hash=valid") == true
                 ? "<h1>My Tags</h1>"

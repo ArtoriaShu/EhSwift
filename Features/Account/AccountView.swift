@@ -110,29 +110,31 @@ public struct AccountView: View {
             ),
             isPresented: $showResetLimitsAlert
         ) {
-            let costGP = store.imageLimits?.resetCostGP ?? 0
-            Button(
-                l10n.t(
-                    en: "Reset Limit (\(costGP) GP)",
-                    zhHans: "确认消耗 \(costGP) GP 重置",
-                    zhHant: "確認消耗 \(costGP) GP 重置",
-                    ja: "\(costGP) GP を消費してリセット"
-                ),
-                role: .destructive
-            ) {
-                Task { await resetImageLimitsAction() }
+            if let costGP = store.imageLimits?.resetCostGP {
+                Button(
+                    l10n.t(
+                        en: "Reset Limit (\(costGP) GP)",
+                        zhHans: "确认消耗 \(costGP) GP 重置",
+                        zhHant: "確認消耗 \(costGP) GP 重置",
+                        ja: "\(costGP) GP を消費してリセット"
+                    ),
+                    role: .destructive
+                ) {
+                    Task { await resetImageLimitsAction() }
+                }
             }
             Button(l10n.cancel, role: .cancel) {}
         } message: {
-            let costGP = store.imageLimits?.resetCostGP ?? 0
-            Text(
-                l10n.t(
-                    en: "This action will spend \(costGP) GP from your account on https://\(store.activeLiveHost) to reset your current image viewing limit back to 0. This cannot be undone.",
-                    zhHans: "此操作将从您在 https://\(store.activeLiveHost) 的账号中扣除 \(costGP) GP，将当前图片浏览配额清零。该操作不可撤销。",
-                    zhHant: "此操作將從您在 https://\(store.activeLiveHost) 的帳號中扣除 \(costGP) GP，將目前圖片瀏覽配額歸零。此操作無法復原。",
-                    ja: "この操作により https://\(store.activeLiveHost) のアカウントから \(costGP) GP が消費され、画像閲覧上限がリセットされます。取り消すことはできません。"
+            if let costGP = store.imageLimits?.resetCostGP {
+                Text(
+                    l10n.t(
+                        en: "This will spend \(costGP) GP from your E-Hentai account to reset your image viewing usage to 0. This cannot be undone.",
+                        zhHans: "此操作将从你的 E-Hentai 账号扣除 \(costGP) GP，将已用图片配额清零。该操作不可撤销。",
+                        zhHant: "此操作將從你的 E-Hentai 帳號扣除 \(costGP) GP，將已用圖片配額歸零。此操作無法復原。",
+                        ja: "E-Hentai アカウントから \(costGP) GP を消費し、画像の閲覧使用量をゼロに戻します。取り消すことはできません。"
+                    )
                 )
-            )
+            }
         }
         .confirmationDialog(
             l10n.t(
@@ -264,27 +266,7 @@ public struct AccountView: View {
         Section {
             if let limits = store.imageLimits {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(
-                            l10n.t(
-                                en: "Used Quota",
-                                zhHans: "已用配额",
-                                zhHant: "已用配額",
-                                ja: "使用済み上限"
-                            ),
-                            systemImage: "photo.stack"
-                        )
-                        .font(.subheadline.weight(.semibold))
-
-                        Spacer()
-
-                        Text("\(limits.currentUsage) / \(limits.maxLimit)")
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(imageLimitsTintColor(for: limits.usageFraction))
-                    }
-
-                    ProgressView(value: limits.usageFraction)
-                        .tint(imageLimitsTintColor(for: limits.usageFraction))
+                    imageQuotaUsage(limits)
 
                     if let gp = limits.currentGP, !gp.isEmpty || (limits.currentCredits?.isEmpty == false) {
                         HStack(spacing: 10) {
@@ -319,16 +301,18 @@ public struct AccountView: View {
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(
-                            l10n.t(
-                                en: "Reset Cost: \(limits.resetCostGP) GP",
-                                zhHans: "重置费用：\(limits.resetCostGP) GP",
-                                zhHant: "重置費用：\(limits.resetCostGP) GP",
-                                ja: "リセット費用: \(limits.resetCostGP) GP"
+                        if let costGP = limits.resetCostGP {
+                            Text(
+                                l10n.t(
+                                    en: "Reset Cost: \(costGP) GP",
+                                    zhHans: "重置费用：\(costGP) GP",
+                                    zhHant: "重置費用：\(costGP) GP",
+                                    ja: "リセット費用: \(costGP) GP"
+                                )
                             )
-                        )
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
 
                         Spacer()
 
@@ -361,7 +345,7 @@ public struct AccountView: View {
                     .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
-            } else {
+            } else if imageLimitsError == nil {
                 Text(
                     l10n.t(
                         en: "Quota details have not been loaded yet. Tap Refresh Quota to query your current image viewing limits.",
@@ -405,7 +389,7 @@ public struct AccountView: View {
             }
             .disabled(isRefreshingLimits || isResettingLimits)
 
-            if let limits = store.imageLimits {
+            if let costGP = store.imageLimits?.resetCostGP {
                 Button(role: .destructive) {
                     ComicHaptics.warning()
                     showResetLimitsAlert = true
@@ -417,10 +401,10 @@ public struct AccountView: View {
                         } else {
                             Label(
                                 l10n.t(
-                                    en: "Reset Image Limit (\(limits.resetCostGP) GP)",
-                                    zhHans: "重置图片配额 (\(limits.resetCostGP) GP)",
-                                    zhHant: "重置圖片配額 (\(limits.resetCostGP) GP)",
-                                    ja: "画像閲覧上限をリセット (\(limits.resetCostGP) GP)"
+                                    en: "Reset Image Limit (\(costGP) GP)",
+                                    zhHans: "重置图片配额 (\(costGP) GP)",
+                                    zhHant: "重置圖片配額 (\(costGP) GP)",
+                                    ja: "画像閲覧上限をリセット (\(costGP) GP)"
                                 ),
                                 systemImage: "arrow.counterclockwise.circle"
                             )
@@ -441,6 +425,50 @@ public struct AccountView: View {
                     ja: "home.php から取得した上限と残高です。リセット実行前には消費 GP を明示した確認ダイアログが表示されます。"
                 )
             )
+        }
+    }
+
+    @ViewBuilder
+    private func imageQuotaUsage(_ limits: ImageLimitsInfo) -> some View {
+        if let currentUsage = limits.currentUsage, let maxLimit = limits.maxLimit {
+            HStack(alignment: .firstTextBaseline) {
+                Label(
+                    l10n.t(en: "Used Quota", zhHans: "已用配额", zhHant: "已用配額", ja: "使用済み上限"),
+                    systemImage: "photo.stack"
+                )
+                .font(.subheadline.weight(.semibold))
+
+                Spacer()
+
+                Text("\(currentUsage) / \(maxLimit)")
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(imageLimitsTintColor(for: limits.usageFraction))
+            }
+
+            ProgressView(value: limits.usageFraction)
+                .tint(imageLimitsTintColor(for: limits.usageFraction))
+        } else if let ipStatus = limits.ipStatus {
+            Label {
+                switch ipStatus {
+                case .normal:
+                    Text(l10n.t(
+                        en: "IP-based quota. No resolution restriction.",
+                        zhHans: "配额按 IP 计算。当前分辨率未受限。",
+                        zhHant: "配額按 IP 計算。目前解析度未受限。",
+                        ja: "IP ベースの上限。解像度の制限はありません。"
+                    ))
+                case .reducedResolution:
+                    Text(l10n.t(
+                        en: "IP-based quota. Only lower-resolution images are available.",
+                        zhHans: "配额按 IP 计算。当前只能查看低分辨率图片。",
+                        zhHant: "配額按 IP 計算。目前只能檢視低解析度圖片。",
+                        ja: "IP ベースの上限。低解像度の画像のみ表示できます。"
+                    ))
+                }
+            } icon: {
+                Image(systemName: "photo.stack")
+            }
+            .font(.subheadline)
         }
     }
 
@@ -525,7 +553,7 @@ public struct AccountView: View {
     }
 
     private func resetImageLimitsAction() async {
-        guard !isResettingLimits else { return }
+        guard !isResettingLimits, store.imageLimits?.resetCostGP != nil else { return }
         isResettingLimits = true
         imageLimitsError = nil
         let err = await store.resetImageLimitsConfirmed()

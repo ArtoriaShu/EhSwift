@@ -923,6 +923,11 @@ public final class AppStore {
         do {
             self.imageLimits = try await liveService.fetchImageLimits()
             return nil
+        } catch let error as ComicServiceError {
+            if error == .sessionExpired || error == .unauthorized {
+                imageLimits = nil
+            }
+            return l10n.serviceErrorMessage(error)
         } catch {
             return LogRedactor.redact(error.localizedDescription)
         }

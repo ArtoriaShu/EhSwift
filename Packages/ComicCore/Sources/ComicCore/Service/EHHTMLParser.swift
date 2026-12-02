@@ -989,32 +989,52 @@ public enum EHHTMLParser {
     // MARK: - Image Viewing Limits & Funds Parsing (home.php — Read-Only)
 
     public static func parseImageLimits(html: String) -> ImageLimitsInfo? {
+        let quotaBox = firstCapture(in: html, pattern: #"(?is)<div\b[^>]*class=["'][^"']*\bhomebox\b[^"']*["'][^>]*>(.*?)</div>"#)
+        let quotaHTML = quotaBox ?? html
+        let quotaText = stripHTMLTags(quotaHTML.replacingOccurrences(
+            of: #"(?i)</(?:p|h[1-6])>"#,
+            with: " ",
+            options: .regularExpression
+        ))
+        let quotaAction = firstCapture(
+            in: quotaHTML,
+            pattern: #"(?i)<input\b[^>]*\bvalue\s*=\s*["']((?:Reset|Unlock) Quota)["']"#
+        )?.lowercased()
+        // The account quota box displays usage, limit and reset cost as three bold numbers.
+        let accountValues = quotaBox != nil && quotaAction == "reset quota" ? accountQuotaValues(in: quotaHTML) : []
         let patterns = [
-            #"You are currently at\s*<strong>([\d,]+)</strong>\s*towards a limit of\s*<strong>([\d,]+)</strong>"#,
-            #"<strong>([\d,]+)</strong>\s*towards a limit of\s*<strong>([\d,]+)</strong>"#,
-            #"Image Limits.*?<strong>([\d,]+)</strong>\s*/\s*<strong>([\d,]+)</strong>"#
+            #"(?i)\b([\d,]+)\s+towards\s+a\s+limit\s+of\s+([\d,]+)"#,
+            #"(?is)\bImage Limits\b[^0-9]*?([\d,]+)\s*/\s*([\d,]+)"#
         ]
         var parsedUsed: Int?
         var parsedLimit: Int?
         for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-               let usedRange = Range(match.range(at: 1), in: html),
-               let maxRange = Range(match.range(at: 2), in: html),
-               let used = Int(html[usedRange].replacingOccurrences(of: ",", with: "")),
-               let limit = Int(html[maxRange].replacingOccurrences(of: ",", with: "")) {
+            if let used = firstCapture(in: quotaText, pattern: pattern).flatMap(parseQuotaNumber),
+               let limit = firstCapture(in: quotaText, pattern: pattern, group: 2).flatMap(parseQuotaNumber) {
                 parsedUsed = used
                 parsedLimit = limit
                 break
             }
         }
-        guard let used = parsedUsed, let limit = parsedLimit else { return nil }
+        if parsedLimit == nil, accountValues.count == 3 {
+            parsedUsed = accountValues[0]
+            parsedLimit = accountValues[1]
+        }
 
-        var resetCost = -1
-        if let costStr = firstCapture(in: html, pattern: #"Reset Cost:\s*<strong>([\d,]+)</strong>\s*GP"#)
-            ?? firstCapture(in: html, pattern: #"Reset Cost:\s*([\d,]+)\s*GP"#),
-           let parsedCost = Int(costStr.replacingOccurrences(of: ",", with: "")) {
-            resetCost = parsedCost
+        let ipStatus: ImageLimitsInfo.IPStatus?
+        let resetCost: Int?
+        if parsedLimit != nil {
+            ipStatus = nil
+            resetCost = firstCapture(in: quotaText, pattern: #"(?i)\bReset\s+Cost:\s*([\d,]+)\s*GP\b"#)
+                .flatMap(parseQuotaNumber)
+                ?? firstCapture(in: quotaText, pattern: #"(?i)\b([\d,]+)\s*GP\s+to\s+reset\b"#)
+                .flatMap(parseQuotaNumber)
+                ?? (accountValues.count == 3 ? accountValues[2] : nil)
+        } else {
+            let reducedResolution = quotaText.localizedCaseInsensitiveContains("your IP is currently restricted to lower-resolution images")
+            guard quotaBox != nil, reducedResolution || quotaAction == "unlock quota" else { return nil }
+            ipStatus = reducedResolution ? .reducedResolution : .normal
+            resetCost = nil
         }
 
         // Parse funds strictly from Credits/GP funds block (avoid confusing Reset Cost GP with user's GP balance)
@@ -1040,12 +1060,26 @@ public enum EHHTMLParser {
         }
 
         return ImageLimitsInfo(
-            currentUsage: used,
-            maxLimit: limit,
-            resetCostGP: max(0, resetCost),
+            currentUsage: parsedUsed,
+            maxLimit: parsedLimit,
+            resetCostGP: resetCost,
+            ipStatus: ipStatus,
             currentGP: currentGP,
             currentCredits: currentCredits
         )
+    }
+
+    private static func parseQuotaNumber(_ text: String) -> Int? {
+        Int(text.replacingOccurrences(of: ",", with: ""))
+    }
+
+    private static func accountQuotaValues(in html: String) -> [Int] {
+        guard let regex = try? NSRegularExpression(pattern: #"(?i)<strong\b[^>]*>\s*([\d,]+)\s*</strong>"#) else {
+            return []
+        }
+        return regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
+            Range(match.range(at: 1), in: html).flatMap { parseQuotaNumber(String(html[$0])) }
+        }
     }
 
     /// Detects explicit server-side rejection banner (`<p class="br">...</p>`) in POST responses (comments, MyTags, limits).
