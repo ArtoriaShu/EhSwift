@@ -211,7 +211,7 @@ public struct AccountView: View {
 
                     hostPicker(
                         title: l10n.t(en: "Active Site", zhHans: "当前站点", zhHant: "目前站點", ja: "利用サイト"),
-                        selection: Binding(get: { store.activeLiveHost }, set: switchHost)
+                        selection: Binding(get: { store.activeLiveHost }, set: { switchHost($0) })
                     )
                     signOutButton
                         .buttonStyle(.borderedProminent)
