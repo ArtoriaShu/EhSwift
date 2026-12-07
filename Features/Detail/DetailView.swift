@@ -1,6 +1,5 @@
 import ComicCore
 import SwiftUI
-import UIKit
 
 // MARK: - Gallery Detail View (Dynamic Type XXXL, Tag Search/Block, Comments, Preview Grid)
 
@@ -118,9 +117,9 @@ public struct DetailView: View {
             .padding(16)
         }
         .navigationTitle(store.l10n.categoryTitle(gallery.category))
-        .navigationBarTitleDisplayMode(.inline)
+        .comicInlineNavigationTitle()
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .comicTopBarTrailing) {
                 Button {
                     showInspectorSheet = true
                 } label: {
@@ -173,8 +172,20 @@ public struct DetailView: View {
                 liveComments = detail.summary.comments
             }
         }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showInspectorSheet = false
+            showArchiveSheet = false
+            showTorrentsSheet = false
+            showStatsSheet = false
+            showRatingSheet = false
+            showAllCommentsSheet = false
+            showAllPreviewsSheet = false
+            showCellularDownloadConfirm = false
+            showFavoriteNoteAlert = false
+        }
         .sheet(isPresented: $showInspectorSheet) {
-            GalleryInspectorSheet(gallery: displayGallery, mode: store.settings.serviceMode, l10n: store.l10n)
+            GalleryInspectorSheet(gallery: displayGallery, l10n: store.l10n)
                 .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showArchiveSheet) {
@@ -207,7 +218,13 @@ public struct DetailView: View {
             .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showAllPreviewsSheet) {
-            NavigationStack {
+            ComicSheetContainer(
+                title: "\(store.l10n.t(en: "All Previews", zhHans: "全部预览", zhHant: "全部預覽", ja: "全プレビュー")) (\(displayGallery.pageCount))",
+                minWidth: 640,
+                idealWidth: 760,
+                minHeight: 520,
+                idealHeight: 680
+            ) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 8)], spacing: 10) {
                         ForEach(0..<displayGallery.pageCount, id: \.self) { index in
@@ -232,18 +249,18 @@ public struct DetailView: View {
                     }
                     .padding(16)
                 }
-                .navigationTitle("\(store.l10n.t(en: "All Previews", zhHans: "全部预览", zhHant: "全部預覽", ja: "全プレビュー")) (\(displayGallery.pageCount))")
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(store.l10n.done) { showAllPreviewsSheet = false }
-                    }
-                }
+            } trailingFooter: {
+                Button(store.l10n.done) { showAllPreviewsSheet = false }
+                    #if os(macOS)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.cancelAction)
+                    #endif
             }
             .presentationDetents([.large])
         }
         .navigationDestination(item: $pushedVersionGallery) { target in
             DetailView(store: store, gallery: target, heroNamespace: heroNamespace)
-                .toolbar(.hidden, for: .tabBar)
+                .comicHideTabBar()
         }
         .alert(
             store.l10n.t(en: "Cellular Network Warning", zhHans: "正在使用蜂窝网络", zhHant: "正在使用行動網路", ja: "モバイル通信の確認"),
@@ -400,8 +417,7 @@ public struct DetailView: View {
             } primaryAction: {
                 ComicHaptics.selection()
                 Task {
-                    if store.settings.serviceMode == .authorizedProduction,
-                       case .authorized = store.sessionStatus {
+                    if case .authorized = store.sessionStatus {
                         _ = await store.setCloudFavorite(gallery: displayGallery, categoryIndex: defaultSlot)
                     } else {
                         await store.setFavorite(gallery: displayGallery, categoryIndex: defaultSlot)
@@ -428,8 +444,7 @@ public struct DetailView: View {
 
     @ViewBuilder
     private var favoriteMenuItems: some View {
-        if store.settings.serviceMode == .authorizedProduction,
-           case .authorized = store.sessionStatus {
+        if case .authorized = store.sessionStatus {
             Section(store.l10n.cloudScope) {
                 ForEach(store.cloudFavoriteCategories.isEmpty ? store.favoriteCategories : store.cloudFavoriteCategories) { cat in
                     Button {
@@ -555,7 +570,7 @@ public struct DetailView: View {
                     .foregroundStyle(.tertiary)
             }
             .padding(12)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityHint("Opens full gallery metadata inspector")
@@ -618,7 +633,7 @@ public struct DetailView: View {
                             .foregroundStyle(.tertiary)
                     }
                     .padding(10)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -648,7 +663,7 @@ public struct DetailView: View {
                                     .font(.caption.weight(.medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
-                                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                                    .background(Color.comicTertiarySystemFill, in: Capsule())
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -662,7 +677,7 @@ public struct DetailView: View {
                                     Task { _ = await store.voteTag(gallery: displayGallery, tag: tag, vote: -1) }
                                 }
                                 Button(store.l10n.t(en: "Copy Tag", zhHans: "复制标签", zhHant: "複製標籤", ja: "タグをコピー"), systemImage: "doc.on.doc") {
-                                    UIPasteboard.general.string = tag.id
+                                    ComicPlatform.copyToPasteboard(tag.id)
                                     store.showToast(
                                         store.l10n.t(
                                             en: "Copied \(tag.id)",
@@ -713,7 +728,7 @@ public struct DetailView: View {
                     ForEach(visibleComments.prefix(2)) { comment in
                         commentRow(comment)
                             .padding(12)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
             }

@@ -52,8 +52,14 @@ public actor BoundedPageCache {
     private var currentMemoryBytes: Int = 0
     private var accessClock: UInt64 = 0
 
+    private struct DemandFlight {
+        let id: UUID
+        let task: Task<ComicPageAsset, Error>
+        var waiterIDs: Set<UUID>
+    }
+
     // Separated demand vs speculative prefetch tracking + generation fencing
-    private var demandTasks: [PageCacheKey: (id: UUID, task: Task<ComicPageAsset, Error>)] = [:]
+    private var demandTasks: [PageCacheKey: DemandFlight] = [:]
     private var prefetchTasks: [PageCacheKey: (id: UUID, task: Task<ComicPageAsset, Error>)] = [:]
     private var cacheGeneration: UInt64 = 0
     private var cancelledPrefetchCount: Int = 0
@@ -129,48 +135,68 @@ public actor BoundedPageCache {
             return diskAsset
         }
 
-        // 4. Fetch (join existing demand or promote existing prefetch task)
-        let asset: ComicPageAsset
-        if let existing = demandTasks[key] {
-            asset = try await existing.task.value
+        // 4. Fetch (join existing demand or promote existing prefetch task) with cooperative caller cancellation
+        let waiterID = UUID()
+        let flightID: UUID
+        let fetchTask: Task<ComicPageAsset, Error>
+        if var existing = demandTasks[key] {
+            existing.waiterIDs.insert(waiterID)
+            demandTasks[key] = existing
+            flightID = existing.id
+            fetchTask = existing.task
         } else if let existingPrefetch = prefetchTasks.removeValue(forKey: key) {
-            demandTasks[key] = existingPrefetch
-            do {
-                asset = try await existingPrefetch.task.value
-                if demandTasks[key]?.id == existingPrefetch.id {
-                    demandTasks.removeValue(forKey: key)
-                }
-            } catch {
-                if demandTasks[key]?.id == existingPrefetch.id {
-                    demandTasks.removeValue(forKey: key)
-                }
-                throw error
-            }
+            flightID = existingPrefetch.id
+            fetchTask = existingPrefetch.task
+            demandTasks[key] = DemandFlight(id: flightID, task: fetchTask, waiterIDs: [waiterID])
         } else {
-            let taskID = UUID()
-            let fetchTask = Task<ComicPageAsset, Error> {
+            flightID = UUID()
+            fetchTask = Task<ComicPageAsset, Error> {
                 try await service.fetchPageAsset(galleryID: galleryID, pageIndex: pageIndex)
             }
-            demandTasks[key] = (taskID, fetchTask)
-            do {
-                asset = try await fetchTask.value
-                if demandTasks[key]?.id == taskID {
-                    demandTasks.removeValue(forKey: key)
-                }
-            } catch {
-                if demandTasks[key]?.id == taskID {
-                    demandTasks.removeValue(forKey: key)
-                }
-                throw error
-            }
+            demandTasks[key] = DemandFlight(id: flightID, task: fetchTask, waiterIDs: [waiterID])
         }
 
+        let asset: ComicPageAsset
+        do {
+            asset = try await withTaskCancellationHandler {
+                try await fetchTask.value
+            } onCancel: {
+                Task { await self.releaseDemandWaiter(key: key, flightID: flightID, waiterID: waiterID) }
+            }
+            completeDemandWaiter(key: key, flightID: flightID, waiterID: waiterID)
+        } catch {
+            completeDemandWaiter(key: key, flightID: flightID, waiterID: waiterID)
+            throw error
+        }
+
+        try Task.checkCancellation()
         if cacheGeneration == requestGeneration {
             storeInMemory(key: key, asset: asset)
             storeOnDisk(key: key, asset: asset)
         }
         schedulePrefetch(galleryID: galleryID, indices: windowIndices, excluding: pageIndex, service: service)
         return asset
+    }
+
+    private func releaseDemandWaiter(key: PageCacheKey, flightID: UUID, waiterID: UUID) {
+        guard var flight = demandTasks[key], flight.id == flightID else { return }
+        flight.waiterIDs.remove(waiterID)
+        if flight.waiterIDs.isEmpty {
+            flight.task.cancel()
+            demandTasks.removeValue(forKey: key)
+        } else {
+            demandTasks[key] = flight
+        }
+    }
+
+    private func completeDemandWaiter(key: PageCacheKey, flightID: UUID, waiterID: UUID) {
+        guard var flight = demandTasks[key], flight.id == flightID else { return }
+        flight.waiterIDs.remove(waiterID)
+        if flight.waiterIDs.isEmpty {
+            demandTasks.removeValue(forKey: key)
+        } else {
+            demandTasks[key] = flight
+        }
     }
 
     public func invalidatePage(galleryID: String, pageIndex: Int) {
@@ -182,6 +208,9 @@ public actor BoundedPageCache {
         if let pref = prefetchTasks.removeValue(forKey: key) {
             pref.task.cancel()
             cancelledPrefetchCount += 1
+        }
+        if let demand = demandTasks.removeValue(forKey: key) {
+            demand.task.cancel()
         }
         let diskURL = diskDirectory.appendingPathComponent(key.diskFilename)
         try? FileManager.default.removeItem(at: diskURL)

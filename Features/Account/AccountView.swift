@@ -14,7 +14,9 @@ public struct AccountView: View {
     @State private var passHash: String = ""
     @State private var igneous: String = ""
     @State private var validationError: String?
+    @State private var manualValidationError: String?
     @State private var isSubmitting: Bool = false
+    @State private var isSwitchingHost = false
     @State private var showWebSignInSheet: Bool = false
     @State private var showSignOutConfirmation: Bool = false
     @State private var isRefreshingLimits: Bool = false
@@ -28,11 +30,8 @@ public struct AccountView: View {
 
     private var l10n: L10n { store.l10n }
 
-    private var isAuthorizedLiveSession: Bool {
-        if store.settings.serviceMode == .authorizedProduction,
-           case .authorized = store.sessionStatus {
-            return true
-        }
+    private var isSignedIn: Bool {
+        if case .authorized = store.sessionStatus { return true }
         return false
     }
 
@@ -42,42 +41,32 @@ public struct AccountView: View {
 
     public var body: some View {
         Form {
-            serviceModeSection
-            sessionStatusSection
+            accountHeroSection
 
-            if isAuthorizedLiveSession {
+            if isSignedIn {
                 imageLimitsSection
             }
 
             accountToolsSection
-
-            if store.settings.serviceMode == .authorizedProduction {
-                webSignInSection
-                manualSessionSection
-            }
-
+            manualSessionSection
             securityComplianceSection
         }
-        .navigationTitle(
-            l10n.t(
-                en: "Account & Service Mode",
-                zhHans: "账号与服务模式",
-                zhHant: "帳號與服務模式",
-                ja: "アカウントとサービスモード"
-            )
-        )
-        .navigationBarTitleDisplayMode(.inline)
+        .comicGroupedFormStyle()
+        .navigationTitle(l10n.tabTitle(.account))
+        .comicInlineNavigationTitle()
         .navigationDestination(item: $openedDetailGallery) { gallery in
             DetailView(store: store, gallery: gallery, heroNamespace: openedGalleryNamespace)
         }
         .sheet(isPresented: $showWebSignInSheet) {
             AccountWebSignInSheet(initialTargetHost: selectedHost, l10n: l10n) { webMemberID, webPassHash, webIgneous, chosenHost in
+                guard showWebSignInSheet, !store.isAppLocked else { return }
                 selectedHost = chosenHost
-                saveSessionFromWeb(
+                saveSession(
                     memberID: webMemberID,
                     passHash: webPassHash,
                     igneous: webIgneous,
-                    host: chosenHost
+                    host: chosenHost,
+                    errorMessage: $validationError
                 )
             }
         }
@@ -91,11 +80,13 @@ public struct AccountView: View {
             OpenGalleryByURLSheet(
                 store: store,
                 onOpenDetail: { gallery in
+                    guard !store.isAppLocked else { return }
                     showOpenGallerySheet = false
                     store.selectedGallery = gallery
                     openedDetailGallery = gallery
                 },
                 onOpenReader: { gallery in
+                    guard !store.isAppLocked else { return }
                     showOpenGallerySheet = false
                     store.openReader(for: gallery)
                 }
@@ -151,112 +142,219 @@ public struct AccountView: View {
                 role: .destructive
             ) {
                 Task {
+                    guard !store.isAppLocked else { return }
                     await store.signOut()
                     memberID = ""
                     passHash = ""
                     igneous = ""
                     validationError = nil
+                    manualValidationError = nil
                     imageLimitsError = nil
                 }
             }
             Button(l10n.cancel, role: .cancel) {}
         } message: {
             Text(
-                l10n.t(
-                    en: "All session cookies and tokens stored in iOS Keychain for this app will be permanently deleted. Public live browsing on e-hentai.org remains available.",
-                    zhHans: "本应用存储在 iOS 钥匙串中的所有会话 Cookie 和令牌将被永久删除。e-hentai.org 公开浏览仍可正常使用。",
-                    zhHant: "本應用程式儲存在 iOS 鑰匙圈中的所有連線 Cookie 與權杖將被永久刪除。e-hentai.org 公開瀏覽仍可正常使用。",
-                    ja: "このアプリの iOS Keychain に保存されたすべてのセッション Cookie とトークンが完全に削除されます。e-hentai.org の公開閲覧は引き続き利用できます。"
-                )
+                ComicPlatform.isMacOS
+                    ? l10n.t(
+                        en: "All session cookies and tokens stored in macOS Keychain for this app will be permanently deleted. Public live browsing on e-hentai.org remains available.",
+                        zhHans: "本应用存储在 macOS 钥匙串中的所有会话 Cookie 和令牌将被永久删除。e-hentai.org 公开浏览仍可正常使用。",
+                        zhHant: "本應用程式儲存在 macOS 鑰匙圈中的所有連線 Cookie 與權杖將被永久刪除。e-hentai.org 公開瀏覽仍可正常使用。",
+                        ja: "このアプリの macOS キーチェーンに保存されたすべてのセッション Cookie とトークンが完全に削除されます。e-hentai.org の公開閲覧は引き続き利用できます。"
+                    )
+                    : l10n.t(
+                        en: "All session cookies and tokens stored in iOS Keychain for this app will be permanently deleted. Public live browsing on e-hentai.org remains available.",
+                        zhHans: "本应用存储在 iOS 钥匙串中的所有会话 Cookie 和令牌将被永久删除。e-hentai.org 公开浏览仍可正常使用。",
+                        zhHant: "本應用程式儲存在 iOS 鑰匙圈中的所有連線 Cookie 與權杖將被永久刪除。e-hentai.org 公開瀏覽仍可正常使用。",
+                        ja: "このアプリの iOS Keychain に保存されたすべてのセッション Cookie とトークンが完全に削除されます。e-hentai.org の公開閲覧は引き続き利用できます。"
+                    )
             )
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showWebSignInSheet = false
+            showSignOutConfirmation = false
+            showResetLimitsAlert = false
+            showMyTagsSheet = false
+            showSiteSettingsSheet = false
+            showOpenGallerySheet = false
         }
         .task {
             await store.refreshSessionStatus()
             syncHostFromSession()
-            if isAuthorizedLiveSession && store.imageLimits == nil {
+            if isSignedIn && store.imageLimits == nil {
                 await refreshImageLimitsAction()
             }
         }
     }
 
-    // MARK: - Service Mode Selector
-
-    private var serviceModeSection: some View {
+    private var accountHeroSection: some View {
         Section {
-            Picker(
-                l10n.t(en: "Service Mode", zhHans: "服务模式", zhHant: "服務模式", ja: "サービスモード"),
-                selection: Binding(
-                    get: { store.settings.serviceMode },
-                    set: { newMode in
-                        ComicHaptics.selection()
-                        validationError = nil
-                        imageLimitsError = nil
-                        Task {
-                            await store.updateSettings { $0.serviceMode = newMode }
-                            syncHostFromSession()
-                            if isAuthorizedLiveSession && store.imageLimits == nil {
-                                await refreshImageLimitsAction()
-                            }
+            VStack(alignment: .leading, spacing: 14) {
+                if case .authorized(let user, _, let expiresAt) = store.sessionStatus {
+                    HStack(alignment: .top, spacing: 12) {
+                        accountIcon("checkmark.seal.fill", color: .green)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(user)
+                                .font(.title3.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text(store.activeLiveHostLabel)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            Text(expirationLabel(for: expiresAt))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                )
-            ) {
-                ForEach(ServiceMode.allCases) { mode in
-                    Text(localizedServiceMode(mode)).tag(mode)
+
+                    hostPicker(
+                        title: l10n.t(en: "Active Site", zhHans: "当前站点", zhHant: "目前站點", ja: "利用サイト"),
+                        selection: Binding(get: { store.activeLiveHost }, set: switchHost)
+                    )
+                    signOutButton
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+
+                    browserSignInButton
+                        .buttonStyle(.borderless)
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        accountIcon("person.crop.circle.badge.plus", color: .accentColor)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(l10n.t(en: "Sign in to E-Hentai / ExHentai", zhHans: "登录 E-Hentai / ExHentai", zhHant: "登入 E-Hentai / ExHentai", ja: "E-Hentai / ExHentai にサインイン"))
+                                .font(.title3.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text(l10n.t(
+                                en: "Sign in to access ExHentai, cloud favorites, higher image limits, and the Watched feed.",
+                                zhHans: "登录后可访问 ExHentai、使用云端收藏和更高的图片配额，并查看关注动态。",
+                                zhHant: "登入後可存取 ExHentai、使用雲端收藏與更高的圖片配額，並查看關注動態。",
+                                ja: "サインインすると ExHentai、クラウドのお気に入り、画像閲覧上限の引き上げ、ウォッチフィードを利用できます。"
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if case .expired = store.sessionStatus {
+                        Label(
+                            l10n.t(en: "Your session expired. Sign in again to reconnect.", zhHans: "登录会话已过期，请重新登录。", zhHant: "登入連線已過期，請重新登入。", ja: "セッションの有効期限が切れました。再度サインインしてください。"),
+                            systemImage: "exclamationmark.circle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                    }
+
+                    hostPicker(
+                        title: l10n.t(en: "Target Site", zhHans: "目标站点", zhHant: "目標站點", ja: "対象サイト"),
+                        selection: $selectedHost
+                    )
+                    browserSignInButton
+                        .buttonStyle(.borderedProminent)
+
+                    if case .expired = store.sessionStatus {
+                        signOutButton
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                    }
+                }
+
+                if isSubmitting || isSwitchingHost {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                }
+
+                if let validationError {
+                    Label(LogRedactor.redact(validationError), systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } header: {
-            Text(l10n.t(en: "Service Mode", zhHans: "服务模式", zhHant: "服務模式", ja: "サービスモード"))
-        } footer: {
-            Text(
-                l10n.t(
-                    en: "Switch between 100% offline synthetic fixtures and Live E-Hentai (HTTPS) with strict system TLS validation.",
-                    zhHans: "在 100% 离线示例数据与采用严格系统 TLS 校验的 E-Hentai 实时模式 (HTTPS) 之间切换。",
-                    zhHant: "在 100% 離線範例資料與採用嚴格系統 TLS 驗證的 E-Hentai 即時模式 (HTTPS) 之間切換。",
-                    ja: "100% オフラインのサンプルデータと、厳格なシステム TLS 検証を用いるライブ E-Hentai (HTTPS) を切り替えます。"
-                )
-            )
+            .controlSize(.large)
+            .disabled(store.isAppLocked || isSubmitting || isSwitchingHost)
+            .padding(.vertical, 6)
         }
     }
 
-    // MARK: - Prominent Session Status Card
+    private func accountIcon(_ systemImage: String, color: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(color)
+            .frame(width: 42, height: 42)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+            .accessibilityHidden(true)
+    }
 
-    private var sessionStatusSection: some View {
-        Section(
-            l10n.t(en: "Session Status", zhHans: "会话状态", zhHant: "連線狀態", ja: "セッション状態")
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: statusDescriptor.icon)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(statusDescriptor.color)
+    private func expirationLabel(for expiresAt: Date?) -> String {
+        if let expiresAt {
+            let date = expiresAt.formatted(date: .abbreviated, time: .shortened)
+            return l10n.t(en: "Expires \(date)", zhHans: "有效期至 \(date)", zhHant: "有效期限至 \(date)", ja: "有効期限 \(date)")
+        }
+        return l10n.t(en: "Expiration date unavailable", zhHans: "暂无有效期信息", zhHant: "暫無有效期限資訊", ja: "有効期限は不明です")
+    }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(statusDescriptor.title)
-                            .font(.subheadline.weight(.semibold))
-                        Text(statusDescriptor.subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+    private func hostPicker(title: String, selection: Binding<String>) -> some View {
+        Picker(title, selection: selection) {
+            Text("E-Hentai").tag("e-hentai.org")
+            Text("ExHentai").tag("exhentai.org")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel(title)
+    }
 
-                    Spacer()
+    private var browserSignInButton: some View {
+        Button {
+            guard !store.isAppLocked else { return }
+            ComicHaptics.selection()
+            validationError = nil
+            showWebSignInSheet = true
+        } label: {
+            Label(
+                isSignedIn
+                    ? l10n.t(en: "Sign In Again", zhHans: "重新登录", zhHant: "重新登入", ja: "再サインイン")
+                    : l10n.t(en: "Sign In with Browser", zhHans: "使用浏览器登录", zhHant: "使用瀏覽器登入", ja: "ブラウザでサインイン"),
+                systemImage: "safari"
+            )
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity)
+        }
+    }
 
-                    Text(statusDescriptor.badge)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(statusDescriptor.color)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(statusDescriptor.color.opacity(0.14), in: Capsule())
-                }
+    private var signOutButton: some View {
+        Button(role: .destructive) {
+            guard !store.isAppLocked else { return }
+            showSignOutConfirmation = true
+        } label: {
+            Label(
+                l10n.t(en: "Sign Out", zhHans: "退出登录", zhHant: "登出", ja: "サインアウト"),
+                systemImage: "rectangle.portrait.and.arrow.right"
+            )
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity)
+        }
+    }
 
-                Text(statusDescriptor.explanation)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    private func switchHost(_ host: String) {
+        guard host != store.activeLiveHost, !store.isAppLocked, !isSwitchingHost else { return }
+        ComicHaptics.selection()
+        validationError = nil
+        isSwitchingHost = true
+        Task {
+            defer { isSwitchingHost = false }
+            guard !store.isAppLocked else { return }
+            let error = await store.switchLiveHost(host)
+            guard !store.isAppLocked else { return }
+            if let error {
+                validationError = error
+                ComicHaptics.warning()
+            } else {
+                selectedHost = host
+                await refreshImageLimitsAction()
             }
-            .padding(.vertical, 4)
         }
     }
 
@@ -476,7 +574,7 @@ public struct AccountView: View {
 
     private var accountToolsSection: some View {
         Section {
-            if isAuthorizedLiveSession {
+            if isSignedIn {
                 Button {
                     ComicHaptics.selection()
                     showMyTagsSheet = true
@@ -553,7 +651,7 @@ public struct AccountView: View {
     }
 
     private func resetImageLimitsAction() async {
-        guard !isResettingLimits, store.imageLimits?.resetCostGP != nil else { return }
+        guard !store.isAppLocked, !isResettingLimits, store.imageLimits?.resetCostGP != nil else { return }
         isResettingLimits = true
         imageLimitsError = nil
         let err = await store.resetImageLimitsConfirmed()
@@ -564,313 +662,141 @@ public struct AccountView: View {
         }
     }
 
-    private func localizedServiceMode(_ mode: ServiceMode) -> String {
-        switch mode {
-        case .mockSanitized:
-            l10n.t(en: "Mock Mode (Offline Fixtures)", zhHans: "模拟模式（离线示例）", zhHant: "模擬模式（離線範例）", ja: "モックモード（オフライン）")
-        case .authorizedProduction:
-            l10n.t(en: "Live E-Hentai (HTTPS)", zhHans: "E-Hentai 实时模式 (HTTPS)", zhHant: "E-Hentai 即時模式 (HTTPS)", ja: "ライブ E-Hentai (HTTPS)")
-        }
-    }
-
-    private var statusDescriptor: (title: String, subtitle: String, badge: String, explanation: String, icon: String, color: Color) {
-        switch store.sessionStatus {
-        case .mockActive:
-            return (
-                title: l10n.t(en: "Mock Mode Active", zhHans: "模拟模式已启用", zhHant: "模擬模式已啟用", ja: "モックモード有効"),
-                subtitle: l10n.t(en: "100% Offline Synthetic Fixtures", zhHans: "100% 离线本地示例数据", zhHant: "100% 離線本地範例資料", ja: "100% オフラインのサンプルデータ"),
-                badge: l10n.t(en: "OFFLINE", zhHans: "离线", zhHant: "離線", ja: "オフライン"),
-                explanation: l10n.t(
-                    en: "Mock Mode runs completely offline using deterministic, non-explicit synthetic fixtures. It never contacts external servers and never fakes real login or remote cloud sync.",
-                    zhHans: "模拟模式完全在离线状态下运行，使用确定性的本地合成示例数据，不会访问外部服务器，也不会伪造登录或云端同步。",
-                    zhHant: "模擬模式完全在離線狀態下執行，使用確定性的本地合成範例資料，不會存取外部伺服器，也不會偽造登入或雲端同步。",
-                    ja: "モックモードは外部サーバーへ一切接続せず、オフラインの合成データのみで動作します。"
-                ),
-                icon: "checkmark.shield.fill",
-                color: .blue
-            )
-        case .signedOut:
-            return (
-                title: l10n.t(en: "Public Live Browsing Active", zhHans: "公开实时浏览已启用", zhHant: "公開即時瀏覽已啟用", ja: "公開ライブ閲覧が有効"),
-                subtitle: l10n.t(en: "https://e-hentai.org · Sign-In Optional", zhHans: "https://e-hentai.org · 登录为可选项", zhHant: "https://e-hentai.org · 登入為可選項", ja: "https://e-hentai.org · ログイン任意"),
-                badge: l10n.t(en: "PUBLIC LIVE", zhHans: "公开实时", zhHant: "公開即時", ja: "公開ライブ"),
-                explanation: l10n.t(
-                    en: "Public Live Browsing Active (https://e-hentai.org) — browsing, searching, reading, and saving public galleries works immediately over HTTPS. Signing in is optional and only needed for the Watched feed or personal account features.",
-                    zhHans: "当前通过 HTTPS 直接访问公开站点 (https://e-hentai.org)，可直接浏览、搜索、阅读和离线保存公开画廊。登录为可选项，仅在使用关注流、云端收藏或配额查看等个人功能时需要。",
-                    zhHant: "目前透過 HTTPS 直接存取公開站點 (https://e-hentai.org)，可直接瀏覽、搜尋、閱讀與離線保存公開畫廊。登入為可選項，僅在使用關注動態、雲端收藏或配額檢視等個人功能時需要。",
-                    ja: "HTTPS 経由で公開サイト (https://e-hentai.org) の閲覧・検索・読書・オフライン保存をそのまま利用できます。サインインは任意で、ウォッチ一覧や個人機能でのみ必要です。"
-                ),
-                icon: "globe",
-                color: .teal
-            )
-        case .authorized(let user, let host, let expiresAt):
-            let expNote = expiresAt.map {
-                l10n.t(
-                    en: " · Expires \($0.formatted(date: .abbreviated, time: .shortened))",
-                    zhHans: " · 有效期至 \($0.formatted(date: .abbreviated, time: .shortened))",
-                    zhHant: " · 有效期限至 \($0.formatted(date: .abbreviated, time: .shortened))",
-                    ja: " · 有効期限 \($0.formatted(date: .abbreviated, time: .shortened))"
-                )
-            } ?? ""
-            return (
-                title: user,
-                subtitle: "https://\(host)\(expNote)",
-                badge: l10n.t(en: "SIGNED IN", zhHans: "已登录", zhHant: "已登入", ja: "サインイン済み"),
-                explanation: l10n.t(
-                    en: "Your E-Hentai session is stored securely in iOS Keychain (WhenUnlockedThisDeviceOnly) and scoped to https://\(host).",
-                    zhHans: "您的 E-Hentai 会话凭据安全存储于 iOS 钥匙串 (WhenUnlockedThisDeviceOnly)，仅用于 https://\(host)。",
-                    zhHant: "您的 E-Hentai 連線憑據安全儲存於 iOS 鑰匙圈 (WhenUnlockedThisDeviceOnly)，僅用於 https://\(host)。",
-                    ja: "E-Hentai セッションは iOS Keychain (WhenUnlockedThisDeviceOnly) に安全に保存され、https://\(host) に限定されます。"
-                ),
-                icon: "checkmark.seal.fill",
-                color: .green
-            )
-        case .expired(let user, let host):
-            return (
-                title: l10n.t(en: "\(user) (Expired)", zhHans: "\(user)（已过期）", zhHant: "\(user)（已過期）", ja: "\(user)（期限切れ）"),
-                subtitle: "https://\(host)",
-                badge: l10n.t(en: "EXPIRED", zhHans: "已过期", zhHant: "已過期", ja: "期限切れ"),
-                explanation: l10n.t(
-                    en: "Your previously saved session has expired. Public live browsing remains active, or you can sign in again below or sign out to clear stored credentials.",
-                    zhHans: "此前保存的会话已过期。您仍可继续公开浏览，或在下方重新登录、或退出登录以清除已存储的凭据。",
-                    zhHant: "先前儲存的連線已過期。您仍可繼續公開瀏覽，或在下方重新登入，或登出以清除已儲存的憑據。",
-                    ja: "保存されていたセッションの有効期限が切れました。公開閲覧はそのまま利用でき、下から再サインインまたは認証情報の消去ができます。"
-                ),
-                icon: "exclamationmark.triangle.fill",
-                color: .orange
-            )
-        }
-    }
-
-    // MARK: - User-Visible Web Sign-In (Optional)
-
-    private var webSignInSection: some View {
-        Section {
-            if case .authorized = store.sessionStatus {
-                Picker(
-                    l10n.t(en: "Active Site", zhHans: "当前站点", zhHant: "目前站點", ja: "利用サイト"),
-                    selection: Binding(
-                        get: { store.activeLiveHost },
-                        set: { newHost in
-                            ComicHaptics.selection()
-                            Task {
-                                let err = await store.switchLiveHost(newHost)
-                                if let err {
-                                    validationError = err
-                                    ComicHaptics.warning()
-                                } else {
-                                    selectedHost = newHost
-                                    validationError = nil
-                                }
-                            }
-                        }
-                    )
-                ) {
-                    Text(l10n.t(en: "E-Hentai", zhHans: "E-Hentai (表站)", zhHant: "E-Hentai (表站)", ja: "E-Hentai (表)")).tag("e-hentai.org")
-                    Text(l10n.t(en: "ExHentai", zhHans: "ExHentai (里站)", zhHant: "ExHentai (裡站)", ja: "ExHentai (裏)")).tag("exhentai.org")
-                }
-                .pickerStyle(.segmented)
-            }
-
-            Button {
-                ComicHaptics.selection()
-                validationError = nil
-                showWebSignInSheet = true
-            } label: {
-                HStack {
-                    Spacer()
-                    Label(
-                        l10n.t(
-                            en: "Sign In via Web (E-Hentai / ExHentai)",
-                            zhHans: "通过网页登录 (E-Hentai / ExHentai)",
-                            zhHant: "透過網頁登入 (E-Hentai / ExHentai)",
-                            ja: "Web でサインイン (E-Hentai / ExHentai)"
-                        ),
-                        systemImage: "safari"
-                    )
-                    .fontWeight(.semibold)
-                    Spacer()
-                }
-                .padding(.vertical, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-            .disabled(isSubmitting)
-
-            if isSignedInOrExpired {
-                Button(role: .destructive) {
-                    showSignOutConfirmation = true
-                } label: {
-                    HStack {
-                        Spacer()
-                        Label(
-                            l10n.t(
-                                en: "Sign Out & Clear Keychain",
-                                zhHans: "退出登录并清除钥匙串",
-                                zhHant: "登出並清除鑰匙圈",
-                                ja: "サインアウトして Keychain を消去"
-                            ),
-                            systemImage: "rectangle.portrait.and.arrow.right"
-                        )
-                        Spacer()
-                    }
-                }
-                .disabled(isSubmitting)
-            }
-        } header: {
-            Text(
-                l10n.t(
-                    en: "Live E-Hentai Account",
-                    zhHans: "E-Hentai 实时账号",
-                    zhHant: "E-Hentai 即時帳號",
-                    ja: "ライブ E-Hentai アカウント"
-                )
-            )
-        } footer: {
-            Text(
-                l10n.t(
-                    en: "Opens a visible, non-persistent sign-in sheet for forums.e-hentai.org with no shared Safari cookies and no injected scripts. Optional for public browsing.",
-                    zhHans: "打开可见且非持久化的 forums.e-hentai.org 登录页，不共享 Safari Cookie，也不注入脚本。公开浏览无需登录。",
-                    zhHant: "開啟可見且非持久化的 forums.e-hentai.org 登入頁，不共享 Safari Cookie，也不注入腳本。公開瀏覽無需登入。",
-                    ja: "Safari の Cookie を共有せずスクリプト注入も行わない、一時的な forums.e-hentai.org サインイン画面を開きます。公開閲覧では不要です。"
-                )
-            )
-        }
-    }
-
     // MARK: - Manual Session Cookie Entry (Zero Clipboard Auto-Read)
 
     private var manualSessionSection: some View {
         Section {
-            Picker(
-                l10n.t(en: "Host", zhHans: "站点域名", zhHant: "站點網域", ja: "ホスト"),
-                selection: $selectedHost
-            ) {
-                ForEach(Self.supportedHosts, id: \.self) { host in
-                    Text("https://\(host)").tag(host)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(
-                    l10n.t(
-                        en: "Display Label (Optional)",
-                        zhHans: "显示名称（可选）",
-                        zhHant: "顯示名稱（選填）",
-                        ja: "表示ラベル（任意）"
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    hostPicker(
+                        title: l10n.t(en: "Target Site", zhHans: "目标站点", zhHant: "目標站點", ja: "対象サイト"),
+                        selection: $selectedHost
                     )
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                TextField(
-                    l10n.t(en: "e.g. Personal Account", zhHans: "例如：个人账号", zhHant: "例如：個人帳號", ja: "例: 個人アカウント"),
-                    text: $username
-                )
-                .textContentType(.username)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("ipb_member_id")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                SecureField(
-                    l10n.t(en: "Enter ipb_member_id manually", zhHans: "手动输入 ipb_member_id", zhHant: "手動輸入 ipb_member_id", ja: "ipb_member_id を手動入力"),
-                    text: $memberID
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("ipb_pass_hash")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                SecureField(
-                    l10n.t(en: "Enter ipb_pass_hash manually", zhHans: "手动输入 ipb_pass_hash", zhHant: "手動輸入 ipb_pass_hash", ja: "ipb_pass_hash を手動入力"),
-                    text: $passHash
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(
-                    l10n.t(
-                        en: "igneous (Optional)",
-                        zhHans: "igneous（可选）",
-                        zhHant: "igneous（選填）",
-                        ja: "igneous（任意）"
-                    )
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                SecureField(
-                    l10n.t(en: "Optional igneous cookie", zhHans: "可选的 igneous Cookie", zhHant: "選填的 igneous Cookie", ja: "任意の igneous Cookie"),
-                    text: $igneous
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            }
-
-            if let validationError {
-                Label(LogRedactor.redact(validationError), systemImage: "exclamationmark.triangle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-
-            Button {
-                submitManualSession()
-            } label: {
-                HStack {
-                    Spacer()
-                    if isSubmitting {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label(
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(
                             l10n.t(
-                                en: "Save Session to Keychain",
-                                zhHans: "保存会话至钥匙串",
-                                zhHant: "儲存連線至鑰匙圈",
-                                ja: "セッションを Keychain に保存"
-                            ),
-                            systemImage: "key.fill"
+                                en: "Display Label (Optional)",
+                                zhHans: "显示名称（可选）",
+                                zhHant: "顯示名稱（選填）",
+                                ja: "表示ラベル（任意）"
+                            )
                         )
-                        .fontWeight(.semibold)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        TextField(
+                            l10n.t(en: "e.g. Personal Account", zhHans: "例如：个人账号", zhHant: "例如：個人帳號", ja: "例: 個人アカウント"),
+                            text: $username
+                        )
+                        .textContentType(.username)
+                        .comicDisableAutocapitalization()
+                        .autocorrectionDisabled()
                     }
-                    Spacer()
-                }
-            }
-            .disabled(isSubmitting || trimmedManualInputIsIncomplete)
-        } header: {
-            Text(
-                l10n.t(
-                    en: "Manual Cookie Session (Advanced)",
-                    zhHans: "手动 Cookie 会话（高级）",
-                    zhHant: "手動 Cookie 連線（進階）",
-                    ja: "手動 Cookie セッション（詳細）"
-                )
-            )
-        } footer: {
-            Text(
-                l10n.t(
-                    en: "Enter cookies explicitly via keyboard or paste action. Values are stored exclusively in iOS Keychain, never logged, never injected with nw=1, and never read automatically from the clipboard.",
-                    zhHans: "请通过键盘输入或主动粘贴填入 Cookie。凭据仅存储于 iOS 钥匙串，绝不记录日志、绝不注入 nw=1，也绝不自动读取剪贴板。",
-                    zhHant: "請透過鍵盤輸入或主動貼上填入 Cookie。憑據僅儲存於 iOS 鑰匙圈，絕不記錄日誌、絕不注入 nw=1，也絕不自動讀取剪貼簿。",
-                    ja: "Cookie はキーボード入力または手動ペーストで入力してください。値は iOS Keychain のみに保存され、ログ出力・nw=1 注入・クリップボード自動読み取りは一切行いません。"
-                )
-            )
-        }
-    }
 
-    private var isSignedInOrExpired: Bool {
-        switch store.sessionStatus {
-        case .authorized, .expired:
-            return true
-        case .mockActive, .signedOut:
-            return false
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("ipb_member_id")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        SecureField(
+                            l10n.t(en: "Enter ipb_member_id manually", zhHans: "手动输入 ipb_member_id", zhHant: "手動輸入 ipb_member_id", ja: "ipb_member_id を手動入力"),
+                            text: $memberID
+                        )
+                        .comicDisableAutocapitalization()
+                        .autocorrectionDisabled()
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("ipb_pass_hash")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        SecureField(
+                            l10n.t(en: "Enter ipb_pass_hash manually", zhHans: "手动输入 ipb_pass_hash", zhHant: "手動輸入 ipb_pass_hash", ja: "ipb_pass_hash を手動入力"),
+                            text: $passHash
+                        )
+                        .comicDisableAutocapitalization()
+                        .autocorrectionDisabled()
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(
+                            l10n.t(
+                                en: "igneous (Optional)",
+                                zhHans: "igneous（可选）",
+                                zhHant: "igneous（選填）",
+                                ja: "igneous（任意）"
+                            )
+                        )
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        SecureField(
+                            l10n.t(en: "Optional igneous cookie", zhHans: "可选的 igneous Cookie", zhHant: "選填的 igneous Cookie", ja: "任意の igneous Cookie"),
+                            text: $igneous
+                        )
+                        .comicDisableAutocapitalization()
+                        .autocorrectionDisabled()
+                    }
+
+                    if let manualValidationError {
+                        Text(LogRedactor.redact(manualValidationError))
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+
+                    Button {
+                        submitManualSession()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isSubmitting {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Label(
+                                    l10n.t(
+                                        en: "Save Session to Keychain",
+                                        zhHans: "保存会话至钥匙串",
+                                        zhHant: "儲存連線至鑰匙圈",
+                                        ja: "セッションを Keychain に保存"
+                                    ),
+                                    systemImage: "key.fill"
+                                )
+                                .fontWeight(.semibold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isSubmitting || trimmedManualInputIsIncomplete)
+
+                    Text(
+                        ComicPlatform.isMacOS
+                            ? l10n.t(
+                                en: "Enter cookies explicitly via keyboard or paste action. Values are stored exclusively in macOS Keychain, never logged, never injected with nw=1, and never read automatically from the clipboard.",
+                                zhHans: "请通过键盘输入或主动粘贴填入 Cookie。凭据仅存储于 macOS 钥匙串，绝不记录日志、绝不注入 nw=1，也绝不自动读取剪贴板。",
+                                zhHant: "請透過鍵盤輸入或主動貼上填入 Cookie。憑據僅儲存於 macOS 鑰匙圈，絕不記錄日誌、絕不注入 nw=1，也絕不自動讀取剪貼簿。",
+                                ja: "Cookie はキーボード入力または手動ペーストで入力してください。値は macOS キーチェーンのみに保存され、ログ出力・nw=1 注入・クリップボード自動読み取りは一切行いません。"
+                            )
+                            : l10n.t(
+                                en: "Enter cookies explicitly via keyboard or paste action. Values are stored exclusively in iOS Keychain, never logged, never injected with nw=1, and never read automatically from the clipboard.",
+                                zhHans: "请通过键盘输入或主动粘贴填入 Cookie。凭据仅存储于 iOS 钥匙串，绝不记录日志、绝不注入 nw=1，也绝不自动读取剪贴板。",
+                                zhHant: "請透過鍵盤輸入或主動貼上填入 Cookie。憑據僅儲存於 iOS 鑰匙圈，絕不記錄日誌、絕不注入 nw=1，也絕不自動讀取剪貼簿。",
+                                ja: "Cookie はキーボード入力または手動ペーストで入力してください。値は iOS Keychain のみに保存され、ログ出力・nw=1 注入・クリップボード自動読み取りは一切行いません。"
+                            )
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+                #if os(macOS)
+                .textFieldStyle(.roundedBorder)
+                #endif
+                .padding(.vertical, 8)
+            } label: {
+                Label(
+                    l10n.t(en: "Manual Cookie Sign-In (Advanced)", zhHans: "手动 Cookie 登录（高级）", zhHant: "手動 Cookie 登入（進階）", ja: "Cookie で手動サインイン（詳細）"),
+                    systemImage: "key"
+                )
+            }
+            .disabled(store.isAppLocked || isSwitchingHost)
         }
     }
 
@@ -880,74 +806,54 @@ public struct AccountView: View {
     }
 
     private func syncHostFromSession() {
-        switch store.sessionStatus {
-        case .authorized(_, let host, _), .expired(_, let host):
-            if Self.supportedHosts.contains(host) {
-                selectedHost = host
-            }
-        case .mockActive, .signedOut:
-            break
-        }
-    }
-
-    private func saveSessionFromWeb(memberID webMemberID: String, passHash webPassHash: String, igneous webIgneous: String?, host chosenHost: String) {
-        isSubmitting = true
-        validationError = nil
-
-        let submittedUsername = username
-        let submittedHost = chosenHost
-
-        Task {
-            let error = await store.saveLiveEHSession(
-                memberID: webMemberID,
-                passHash: webPassHash,
-                igneous: webIgneous,
-                username: submittedUsername,
-                host: submittedHost
-            )
-            isSubmitting = false
-            if let error {
-                validationError = error
-                ComicHaptics.warning()
-            } else {
-                memberID = ""
-                passHash = ""
-                igneous = ""
-                validationError = nil
-                ComicHaptics.success()
-                await refreshImageLimitsAction()
-            }
+        let host = store.activeLiveHost
+        if Self.supportedHosts.contains(host) {
+            selectedHost = host
         }
     }
 
     private func submitManualSession() {
+        let submittedIgneous = igneous.trimmingCharacters(in: .whitespacesAndNewlines)
+        saveSession(
+            memberID: memberID,
+            passHash: passHash,
+            igneous: submittedIgneous.isEmpty ? nil : submittedIgneous,
+            host: selectedHost,
+            errorMessage: $manualValidationError
+        )
+    }
+
+    private func saveSession(
+        memberID: String,
+        passHash: String,
+        igneous: String?,
+        host: String,
+        errorMessage: Binding<String?>
+    ) {
+        guard !store.isAppLocked, !isSubmitting, !isSwitchingHost else { return }
         isSubmitting = true
         validationError = nil
-
-        let submittedID = memberID
-        let submittedHash = passHash
-        let submittedIgneous = igneous.trimmingCharacters(in: .whitespacesAndNewlines)
+        manualValidationError = nil
         let submittedUsername = username
-        let submittedHost = selectedHost
 
         Task {
+            defer { isSubmitting = false }
+            guard !store.isAppLocked else { return }
             let error = await store.saveLiveEHSession(
-                memberID: submittedID,
-                passHash: submittedHash,
-                igneous: submittedIgneous.isEmpty ? nil : submittedIgneous,
+                memberID: memberID,
+                passHash: passHash,
+                igneous: igneous,
                 username: submittedUsername,
-                host: submittedHost
+                host: host
             )
-            isSubmitting = false
+            guard !store.isAppLocked else { return }
             if let error {
-                validationError = error
+                errorMessage.wrappedValue = error
                 ComicHaptics.warning()
             } else {
-                // Clear credentials from view memory immediately after Keychain storage
-                memberID = ""
-                passHash = ""
-                igneous = ""
-                validationError = nil
+                self.memberID = ""
+                self.passHash = ""
+                self.igneous = ""
                 ComicHaptics.success()
                 await refreshImageLimitsAction()
             }
@@ -957,64 +863,79 @@ public struct AccountView: View {
     // MARK: - Explicit Security Compliance Card
 
     private var securityComplianceSection: some View {
-        Section(
-            l10n.t(
-                en: "Security & Compliance Guarantees",
-                zhHans: "安全与合规保障",
-                zhHant: "安全與合規保障",
-                ja: "セキュリティとコンプライアンス保証"
-            )
-        ) {
-            ComplianceRow(
-                icon: "lock.shield",
-                title: l10n.t(en: "Strict System TLS / ATS", zhHans: "严格系统 TLS / ATS", zhHant: "嚴格系統 TLS / ATS", ja: "厳格なシステム TLS / ATS"),
-                detail: l10n.t(
-                    en: "HTTPS-only transport with TLS 1.2+ system certificate validation. No custom DNS/DoH, domain fronting, or trust overrides.",
-                    zhHans: "仅使用 HTTPS 并遵循系统 TLS 1.2+ 证书校验，无自定义 DNS/DoH、域前置或证书信任绕过。",
-                    zhHant: "僅使用 HTTPS 並遵循系統 TLS 1.2+ 憑證驗證，無自訂 DNS/DoH、域前置或憑證信任繞過。",
-                    ja: "TLS 1.2+ システム証明書検証を備えた HTTPS 専用通信。独自 DNS/DoH やドメインフロンティングは行いません。"
+        Section {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    ComplianceRow(
+                        icon: "lock.shield",
+                        title: l10n.t(en: "Strict System TLS / ATS", zhHans: "严格系统 TLS / ATS", zhHant: "嚴格系統 TLS / ATS", ja: "厳格なシステム TLS / ATS"),
+                        detail: l10n.t(
+                            en: "HTTPS-only transport with TLS 1.2+ system certificate validation. No custom DNS/DoH, domain fronting, or trust overrides.",
+                            zhHans: "仅使用 HTTPS 并遵循系统 TLS 1.2+ 证书校验，无自定义 DNS/DoH、域前置或证书信任绕过。",
+                            zhHant: "僅使用 HTTPS 並遵循系統 TLS 1.2+ 憑證驗證，無自訂 DNS/DoH、域前置或憑證信任繞過。",
+                            ja: "TLS 1.2+ システム証明書検証を備えた HTTPS 専用通信。独自 DNS/DoH やドメインフロンティングは行いません。"
+                        )
+                    )
+                    ComplianceRow(
+                        icon: "key.horizontal.fill",
+                        title: l10n.t(en: "Keychain-Only Secret Storage", zhHans: "仅限钥匙串存储凭据", zhHant: "僅限鑰匙圈儲存憑據", ja: "Keychain 専用シークレット保存"),
+                        detail: ComicPlatform.isMacOS
+                            ? l10n.t(
+                                en: "Session tokens use macOS Keychain and are never stored in UserDefaults, SQLite, or plaintext files.",
+                                zhHans: "会话令牌仅保存在 macOS 钥匙串，绝不存入 UserDefaults、SQLite 或明文文件。",
+                                zhHant: "連線權杖僅儲存在 macOS 鑰匙圈，絕不存入 UserDefaults、SQLite 或明文檔案。",
+                                ja: "セッショントークンは macOS キーチェーンのみに保存され、UserDefaults や SQLite、平文ファイルには保存されません。"
+                            )
+                            : l10n.t(
+                                en: "Session tokens use iOS Keychain (WhenUnlockedThisDeviceOnly) and are never stored in UserDefaults, SQLite, or plaintext files.",
+                                zhHans: "会话令牌仅保存在 iOS 钥匙串 (WhenUnlockedThisDeviceOnly)，绝不存入 UserDefaults、SQLite 或明文文件。",
+                                zhHant: "連線權杖僅儲存在 iOS 鑰匙圈 (WhenUnlockedThisDeviceOnly)，絕不存入 UserDefaults、SQLite 或明文檔案。",
+                                ja: "セッショントークンは iOS Keychain のみに保存され、UserDefaults や SQLite、平文ファイルには保存されません。"
+                            )
+                    )
+                    ComplianceRow(
+                        icon: "hand.raised.fill",
+                        title: l10n.t(en: "No Anti-Bot or CAPTCHA Bypass", zhHans: "无反爬或验证码绕过", zhHant: "無反爬或驗證碼繞過", ja: "ボット対策・CAPTCHA 回避なし"),
+                        detail: l10n.t(
+                            en: "Never runs hidden WebViews, spoofed user agents, or automated Cloudflare/CAPTCHA bypasses.",
+                            zhHans: "绝不运行隐藏 WebView、伪造 User-Agent 或自动绕过 Cloudflare / 验证码。",
+                            zhHant: "絕不執行隱藏 WebView、偽造 User-Agent 或自動繞過 Cloudflare / 驗證碼。",
+                            ja: "非表示 WebView、UA 偽装、自動 Cloudflare / CAPTCHA 回避は一切行いません。"
+                        )
+                    )
+                    ComplianceRow(
+                        icon: "nosign",
+                        title: l10n.t(en: "No Content-Warning Injection", zhHans: "无内容警告 Cookie 注入", zhHant: "無內容警告 Cookie 注入", ja: "コンテンツ警告 Cookie 注入なし"),
+                        detail: l10n.t(
+                            en: "Never silently injects nw=1 or overrides site-enforced content gates.",
+                            zhHans: "绝不静默注入 nw=1，也绝不绕过站点强制的内容确认门槛。",
+                            zhHant: "絕不靜默注入 nw=1，也絕不繞過站點強制之內容確認門檻。",
+                            ja: "nw=1 を暗黙的に注入したり、サイトのコンテンツ制限を上書きしたりしません。"
+                        )
+                    )
+                    ComplianceRow(
+                        icon: "doc.on.clipboard",
+                        title: l10n.t(en: "No Clipboard Sniffing or Log Leaks", zhHans: "无剪贴板窥探或日志泄露", zhHant: "無剪貼簿窺探或日誌洩漏", ja: "クリップボード監視・ログ漏洩なし"),
+                        detail: l10n.t(
+                            en: "Never inspects the system clipboard automatically. All diagnostic strings pass through LogRedactor to strip tokens, cookies, and emails.",
+                            zhHans: "绝不自动读取系统剪贴板。所有诊断文本均经过 LogRedactor 脱敏以清除令牌、Cookie 与邮箱。",
+                            zhHant: "絕不自動讀取系統剪貼簿。所有診斷文字皆經過 LogRedactor 去敏化以清除權杖、Cookie 與電子郵件。",
+                            ja: "クリップボードを自動参照しません。すべての診断文字列は LogRedactor でトークン・Cookie・メールを伏せ字化します。"
+                        )
+                    )
+                }
+                .padding(.vertical, 8)
+            } label: {
+                Label(
+                    l10n.t(
+                        en: "Security & Compliance Guarantees",
+                        zhHans: "安全与合规保障",
+                        zhHant: "安全與合規保障",
+                        ja: "セキュリティとコンプライアンス保証"
+                    ),
+                    systemImage: "lock.shield"
                 )
-            )
-            ComplianceRow(
-                icon: "key.horizontal.fill",
-                title: l10n.t(en: "Keychain-Only Secret Storage", zhHans: "仅限钥匙串存储凭据", zhHant: "僅限鑰匙圈儲存憑據", ja: "Keychain 専用シークレット保存"),
-                detail: l10n.t(
-                    en: "Session tokens use iOS Keychain (WhenUnlockedThisDeviceOnly) and are never stored in UserDefaults, SQLite, or plaintext files.",
-                    zhHans: "会话令牌仅保存在 iOS 钥匙串 (WhenUnlockedThisDeviceOnly)，绝不存入 UserDefaults、SQLite 或明文文件。",
-                    zhHant: "連線權杖僅儲存在 iOS 鑰匙圈 (WhenUnlockedThisDeviceOnly)，絕不存入 UserDefaults、SQLite 或明文檔案。",
-                    ja: "セッショントークンは iOS Keychain のみに保存され、UserDefaults や SQLite、平文ファイルには保存されません。"
-                )
-            )
-            ComplianceRow(
-                icon: "hand.raised.fill",
-                title: l10n.t(en: "No Anti-Bot or CAPTCHA Bypass", zhHans: "无反爬或验证码绕过", zhHant: "無反爬或驗證碼繞過", ja: "ボット対策・CAPTCHA 回避なし"),
-                detail: l10n.t(
-                    en: "Never runs hidden WebViews, spoofed user agents, or automated Cloudflare/CAPTCHA bypasses.",
-                    zhHans: "绝不运行隐藏 WebView、伪造 User-Agent 或自动绕过 Cloudflare / 验证码。",
-                    zhHant: "絕不執行隱藏 WebView、偽造 User-Agent 或自動繞過 Cloudflare / 驗證碼。",
-                    ja: "非表示 WebView、UA 偽装、自動 Cloudflare / CAPTCHA 回避は一切行いません。"
-                )
-            )
-            ComplianceRow(
-                icon: "nosign",
-                title: l10n.t(en: "No Content-Warning Injection", zhHans: "无内容警告 Cookie 注入", zhHant: "無內容警告 Cookie 注入", ja: "コンテンツ警告 Cookie 注入なし"),
-                detail: l10n.t(
-                    en: "Never silently injects nw=1 or overrides site-enforced content gates.",
-                    zhHans: "绝不静默注入 nw=1，也绝不绕过站点强制的内容确认门槛。",
-                    zhHant: "絕不靜默注入 nw=1，也絕不繞過站點強制之內容確認門檻。",
-                    ja: "nw=1 を暗黙的に注入したり、サイトのコンテンツ制限を上書きしたりしません。"
-                )
-            )
-            ComplianceRow(
-                icon: "doc.on.clipboard",
-                title: l10n.t(en: "No Clipboard Sniffing or Log Leaks", zhHans: "无剪贴板窥探或日志泄露", zhHant: "無剪貼簿窺探或日誌洩漏", ja: "クリップボード監視・ログ漏洩なし"),
-                detail: l10n.t(
-                    en: "Never inspects the system clipboard automatically. All diagnostic strings pass through LogRedactor to strip tokens, cookies, and emails.",
-                    zhHans: "绝不自动读取系统剪贴板。所有诊断文本均经过 LogRedactor 脱敏以清除令牌、Cookie 与邮箱。",
-                    zhHant: "絕不自動讀取系統剪貼簿。所有診斷文字皆經過 LogRedactor 去敏化以清除權杖、Cookie 與電子郵件。",
-                    ja: "クリップボードを自動参照しません。すべての診断文字列は LogRedactor でトークン・Cookie・メールを伏せ字化します。"
-                )
-            )
+            }
         }
     }
 }
@@ -1064,7 +985,9 @@ private struct MyTagsManagerSheet: View {
     private var l10n: L10n { store.l10n }
 
     var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "My Tags", zhHans: "我的标签", zhHant: "我的標籤", ja: "マイタグ")
+        ) {
             Form {
                 if let pageData, pageData.tagSets.count > 1 {
                     Section(l10n.t(en: "Tag Set", zhHans: "标签组", zhHant: "標籤組", ja: "タグセット")) {
@@ -1089,8 +1012,11 @@ private struct MyTagsManagerSheet: View {
                         l10n.t(en: "e.g. female:glasses or parody:blue archive", zhHans: "例如：female:glasses 或 parody:blue archive", zhHant: "例如：female:glasses 或 parody:blue archive", ja: "例: female:glasses または parody:blue archive"),
                         text: $newTagText
                     )
-                    .textInputAutocapitalization(.never)
+                    .comicDisableAutocapitalization()
                     .autocorrectionDisabled()
+                    #if os(macOS)
+                    .textFieldStyle(.roundedBorder)
+                    #endif
 
                     Picker(
                         l10n.t(en: "Action", zhHans: "规则类型", zhHant: "規則類型", ja: "動作"),
@@ -1235,25 +1161,22 @@ private struct MyTagsManagerSheet: View {
                     )
                 }
             }
-            .navigationTitle(l10n.t(en: "My Tags", zhHans: "我的标签", zhHant: "我的標籤", ja: "マイタグ"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(l10n.done) { dismiss() }
-                        .fontWeight(.semibold)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await loadTags(tagSetNo: selectedTagSetNo) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(isLoading)
-                }
+            .comicGroupedFormStyle()
+        } leadingFooter: {
+            Button {
+                Task { await loadTags(tagSetNo: selectedTagSetNo) }
+            } label: {
+                Image(systemName: "arrow.clockwise")
             }
-            .task {
-                await loadTags(tagSetNo: selectedTagSetNo)
-            }
+            .disabled(isLoading)
+            .accessibilityLabel(l10n.refresh)
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .task {
+            await loadTags(tagSetNo: selectedTagSetNo)
         }
     }
 
@@ -1345,7 +1268,11 @@ private struct OpenGalleryByURLSheet: View {
     private var l10n: L10n { store.l10n }
 
     var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Open by URL / GID", zhHans: "按链接 / GID 打开", zhHant: "依連結 / GID 開啟", ja: "URL / GID から開く"),
+            minHeight: 360,
+            idealHeight: 460
+        ) {
             Form {
                 Section {
                     TextField(
@@ -1357,9 +1284,12 @@ private struct OpenGalleryByURLSheet: View {
                         ),
                         text: $inputText
                     )
-                    .textInputAutocapitalization(.never)
+                    .comicDisableAutocapitalization()
                     .autocorrectionDisabled()
-                    .keyboardType(.URL)
+                    .comicKeyboardTypeURL()
+                    #if os(macOS)
+                    .textFieldStyle(.roundedBorder)
+                    #endif
                     .submitLabel(.go)
                     .onSubmit {
                         Task { await resolveGallery() }
@@ -1460,15 +1390,11 @@ private struct OpenGalleryByURLSheet: View {
                     }
                 }
             }
-            .navigationTitle(
-                l10n.t(en: "Open by URL / GID", zhHans: "按链接 / GID 打开", zhHant: "依連結 / GID 開啟", ja: "URL / GID から開く")
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(l10n.cancel) { dismiss() }
-                }
-            }
+            .comicGroupedFormStyle()
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
         }
     }
 

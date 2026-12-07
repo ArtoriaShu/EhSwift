@@ -265,10 +265,10 @@ public enum EHHTMLParser {
         // Next cursor from id="dnext" OR id="unext" (normal/search/favorites/image-search) OR numeric p=<n> table (toplist.php)
         var nextCursor: String?
         var nextPageURL: URL?
-        if let dnextRegex = try? NSRegularExpression(pattern: #"id="(?:dnext|unext)"[^>]*href="([^"]+)""#),
-           let match = dnextRegex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           let hrefRange = Range(match.range(at: 1), in: html) {
-            let decodedHref = decodeHTMLEntities(String(html[hrefRange]))
+        let nextHrefRaw = firstCapture(in: html, pattern: #"id="(?:dnext|unext)"[^>]*href="([^"]+)""#)
+            ?? firstCapture(in: html, pattern: #"href="([^"]+)"[^>]*id="(?:dnext|unext)""#)
+        if let nextHrefRaw {
+            let decodedHref = decodeHTMLEntities(nextHrefRaw)
             if let parsedURL = URL(string: decodedHref), parsedURL.scheme?.lowercased() == "https" {
                 nextPageURL = parsedURL
             }
@@ -278,6 +278,10 @@ public enum EHHTMLParser {
             } else if let comps = URLComponents(string: decodedHref),
                       let pageVal = comps.queryItems?.first(where: { $0.name == "p" })?.value {
                 nextCursor = "p:\(pageVal)"
+            } else if let regexNext = firstCapture(in: decodedHref, pattern: #"[?&]next=([^&#\s]+)"#) {
+                nextCursor = regexNext
+            } else if let regexPage = firstCapture(in: decodedHref, pattern: #"[?&]p=(\d+)"#) {
+                nextCursor = "p:\(regexPage)"
             }
         } else if let currentPage = currentToplistPage {
             let targetNextPage = currentPage + 1

@@ -155,6 +155,27 @@ public actor OfflineDownloadEngine {
         try? await libraryStore.saveOfflineTask(task)
     }
 
+    public func pauseAllActiveDownloads() async {
+        let runningIDs = Array(activeRunners.keys)
+        let runners = Array(activeRunners.values)
+        runnerGenerations.removeAll()
+        activeRunners.removeAll()
+        for runner in runners {
+            runner.cancel()
+        }
+        for runner in runners {
+            await runner.value
+        }
+        let now = Date()
+        for id in runningIDs {
+            guard var task = tasks[id], task.status == .downloading || task.status == .queued else { continue }
+            task.status = .paused
+            task.updatedAt = now
+            tasks[id] = task
+            try? await libraryStore.saveOfflineTask(task)
+        }
+    }
+
     public func resume(galleryID: String, service: any ComicServiceProtocol) async {
         guard Self.isValidGalleryID(galleryID),
               var task = tasks[galleryID],
@@ -390,10 +411,18 @@ public actor OfflineDownloadEngine {
         let safeTitle = task.gallery.title
             .replacingOccurrences(of: #"[/\\:*?"<>|]"#, with: "_", options: .regularExpression)
             .prefix(64)
-        let outURL = FileManager.default.temporaryDirectory
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EhSwiftCBZExport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let outURL = exportDir
             .appendingPathComponent("\(safeTitle.isEmpty ? galleryID : String(safeTitle)).cbz")
-        try LocalArchiveManager.writeCBZArchive(fromFiles: entries, to: outURL)
-        return outURL
+        do {
+            try LocalArchiveManager.writeCBZArchive(fromFiles: entries, to: outURL)
+            return outURL
+        } catch {
+            try? FileManager.default.removeItem(at: exportDir)
+            throw error
+        }
     }
 
     private static func detectImageExtension(_ data: Data) -> String {
@@ -617,11 +646,20 @@ public actor OfflineDownloadEngine {
         guard Self.isValidGalleryID(galleryID) else {
             throw ComicServiceError.invalidFilter("Invalid offline gallery identifier.")
         }
-        let rootStd = storageRoot.standardizedFileURL.resolvingSymlinksInPath()
-        let candidate = rootStd.appendingPathComponent(galleryID, isDirectory: true).standardizedFileURL
+        let rootStd = storageRoot.resolvingSymlinksInPath().standardizedFileURL
+        let expectedDir = rootStd.appendingPathComponent(galleryID, isDirectory: true).standardizedFileURL
+        let candidate = expectedDir.resolvingSymlinksInPath().standardizedFileURL
         let rootPrefix = rootStd.path.hasSuffix("/") ? rootStd.path : (rootStd.path + "/")
-        guard candidate.path.hasPrefix(rootPrefix) else {
-            throw ComicServiceError.invalidFilter("Resolved download path escapes offline storage root.")
+        guard candidate.path == expectedDir.path,
+              candidate.path.hasPrefix(rootPrefix),
+              candidate.path != rootStd.path else {
+            throw ComicServiceError.invalidFilter("Resolved download path escapes offline storage root or redirects via symlink.")
+        }
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue else {
+                throw ComicServiceError.invalidFilter("Resolved offline gallery path is not a directory.")
+            }
         }
         return candidate
     }
@@ -631,6 +669,12 @@ public actor OfflineDownloadEngine {
             throw ComicServiceError.invalidFilter("Invalid page index.")
         }
         let dir = try validatedGalleryDirectory(galleryID: galleryID)
-        return dir.appendingPathComponent(String(format: "%06d.page", pageIndex + 1))
+        let rawFile = dir.appendingPathComponent(String(format: "%06d.page", pageIndex + 1))
+        let resolvedFile = rawFile.resolvingSymlinksInPath().standardizedFileURL
+        let dirPrefix = dir.path.hasSuffix("/") ? dir.path : (dir.path + "/")
+        guard resolvedFile.path.hasPrefix(dirPrefix) else {
+            throw ComicServiceError.invalidFilter("Resolved page file path escapes gallery directory.")
+        }
+        return resolvedFile
     }
 }

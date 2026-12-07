@@ -1,19 +1,16 @@
 import ComicCore
 import SwiftUI
-import UIKit
 
 // MARK: - Full Key-Value Gallery Metadata Inspector
 
 public struct GalleryInspectorSheet: View {
     let gallery: GallerySummary
-    let mode: ServiceMode
     let l10n: L10n
     @Environment(\.dismiss) private var dismiss
     @State private var copiedField: String?
 
-    public init(gallery: GallerySummary, mode: ServiceMode, l10n: L10n = L10n(language: .system)) {
+    public init(gallery: GallerySummary, l10n: L10n = L10n(language: .system)) {
         self.gallery = gallery
-        self.mode = mode
         self.l10n = l10n
     }
 
@@ -21,7 +18,10 @@ public struct GalleryInspectorSheet: View {
         [
             (l10n.t(en: "Gallery ID", zhHans: "画廊 ID", zhHant: "畫廊 ID", ja: "ギャラリー ID"), gallery.id),
             (l10n.t(en: "Token", zhHans: "令牌 (Token)", zhHant: "權杖 (Token)", ja: "トークン"), gallery.token),
-            (l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース"), l10n.serviceModeTitle(mode)),
+            (
+                l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース"),
+                l10n.t(en: "Live E-Hentai (HTTPS)", zhHans: "E-Hentai 实时连接 (HTTPS)", zhHant: "E-Hentai 即時連線 (HTTPS)", ja: "ライブ E-Hentai (HTTPS)")
+            ),
             (l10n.t(en: "Title", zhHans: "主标题", zhHant: "主標題", ja: "タイトル"), gallery.title),
             (l10n.t(en: "Subtitle", zhHans: "副标题", zhHant: "副標題", ja: "サブタイトル"), gallery.subtitle.isEmpty ? "—" : gallery.subtitle),
             (l10n.t(en: "Category", zhHans: "分类", zhHant: "分類", ja: "カテゴリ"), l10n.categoryTitle(gallery.category)),
@@ -44,12 +44,18 @@ public struct GalleryInspectorSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Gallery Metadata", zhHans: "画廊元数据", zhHant: "畫廊中繼資料", ja: "ギャラリー情報"),
+            minWidth: 480,
+            idealWidth: 540,
+            minHeight: 440,
+            idealHeight: 580
+        ) {
             List {
                 Section {
                     ForEach(rows, id: \.label) { row in
                         Button {
-                            UIPasteboard.general.string = row.value
+                            ComicPlatform.copyToPasteboard(row.value)
                             copiedField = row.label
                             ComicHaptics.selection()
                         } label: {
@@ -70,7 +76,9 @@ public struct GalleryInspectorSheet: View {
                                     .foregroundStyle(.primary)
                                     .textSelection(.enabled)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -85,13 +93,13 @@ public struct GalleryInspectorSheet: View {
                     )
                 }
             }
-            .navigationTitle(l10n.t(en: "Gallery Metadata", zhHans: "画廊元数据", zhHant: "畫廊中繼資料", ja: "ギャラリー情報"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.done) { dismiss() }
-                }
-            }
+            .comicInsetGroupedListStyle()
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
         }
     }
 }

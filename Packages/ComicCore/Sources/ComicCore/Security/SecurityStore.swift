@@ -33,11 +33,27 @@ public actor KeychainCredentialStore: CredentialStoreProtocol {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
+
+        // Prefer updating in place so macOS login keychain ACLs are preserved across writes.
+        var updateAttributes: [String: Any] = [
+            kSecValueData as String: data
+        ]
+        #if os(iOS)
+        updateAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        #endif
+        let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        guard updateStatus == errSecItemNotFound else {
+            throw CredentialStoreError.keychainStatus(updateStatus)
+        }
 
         var addQuery = query
         addQuery[kSecValueData as String] = data
+        #if os(iOS)
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        #endif
 
         let status = SecItemAdd(addQuery as CFDictionary, nil)
         guard status == errSecSuccess else {

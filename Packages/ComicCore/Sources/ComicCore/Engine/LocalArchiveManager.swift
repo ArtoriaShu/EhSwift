@@ -327,6 +327,9 @@ public enum LocalArchiveManager {
         var entryCount: UInt16 = 0
 
         for entry in files {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
             let data = try Data(contentsOf: entry.fileURL, options: [.mappedIfSafe])
             guard !data.isEmpty else { continue }
             let nameBytes = Data(entry.filename.utf8)

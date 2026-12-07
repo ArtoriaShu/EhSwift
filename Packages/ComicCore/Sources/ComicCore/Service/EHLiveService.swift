@@ -128,6 +128,13 @@ public actor EHLiveService: ComicServiceProtocol {
     private var reloadKeyByPageKey: [String: String] = [:]
     private var preparedArchiveURLByKey: [String: URL] = [:]
     private var preferredHostByGallery: [String: String] = [:]
+    private var auxiliaryCookiesByRootHost: [String: [String: String]] = [:]
+
+    /// Server-issued account/session cookies permitted alongside primary login credentials.
+    /// Explicitly excludes `nw` (never bypass content warnings), `__utmp`, and `igneous=mystery`.
+    private static let allowedAuxiliaryCookieNames: Set<String> = [
+        "sk", "star", "sp", "hath_perks", "iq"
+    ]
 
     public var favoriteCategories: [FavoriteCategory] {
         (0..<10).map { FavoriteCategory(index: $0, name: "Favorites \($0)", colorToken: Self.slotColor($0)) }
@@ -229,7 +236,14 @@ public actor EHLiveService: ComicServiceProtocol {
         reloadKeyByPageKey.removeAll()
         preparedArchiveURLByKey.removeAll()
         preferredHostByGallery.removeAll()
+        auxiliaryCookiesByRootHost.removeAll()
         await pageCache.clearAll()
+    }
+
+    /// Clears cached server-issued auxiliary cookies (e.g., `sk`, `sp`) so the next
+    /// authenticated request refreshes them from `uconfig.php`.
+    public func invalidateAuxiliarySessionCookies() {
+        auxiliaryCookiesByRootHost.removeAll()
     }
 
     public func currentSessionStatus() async -> SessionStatus {
@@ -347,6 +361,10 @@ public actor EHLiveService: ComicServiceProtocol {
             nil
         }
 
+        if source == .watched, let creds {
+            try await ensureSettingsKey(host: activeHost, credentials: creds)
+        }
+
         let url = try buildCatalogURL(
             host: activeHost,
             source: source,
@@ -355,22 +373,44 @@ public actor EHLiveService: ComicServiceProtocol {
             cursor: cursor
         )
 
-        let (html, statusCode) = try await fetchText(url: url, credentials: creds)
+        var (html, statusCode) = try await fetchText(url: url, credentials: creds)
         if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
             throw blocked
         }
 
-        let parsed = EHHTMLParser.parseCatalog(
+        var parsed = EHHTMLParser.parseCatalog(
             html: html,
             currentToplistPage: toplistPageIndex,
             isPopular: source == .popular,
             isWatched: source == .watched,
             isToplist: source == .toplist
         )
-        guard !parsed.refs.isEmpty else {
+        if parsed.refs.isEmpty {
             if source == .watched, let creds, EHHTMLParser.hasNoWatchedTags(html: html) {
-                // The watched endpoint also shows this warning to guests. Check the session on My Tags.
+                // The watched endpoint also shows this warning to guests or before `sk` is synced.
+                // Check the session on My Tags and retry once if a fresh `sk` cookie was just issued.
+                let skBefore = auxiliaryCookiesByRootHost[activeHost]?["sk"]
                 _ = try await fetchMyTags(tagSetNo: 1, credentials: creds)
+                let skAfter = auxiliaryCookiesByRootHost[activeHost]?["sk"]
+                if let skAfter, skAfter != skBefore {
+                    let retry = try await fetchText(url: url, credentials: creds)
+                    html = retry.0
+                    statusCode = retry.1
+                    if let blocked = EHHTMLParser.detectBlockedOrChallenge(html: html, statusCode: statusCode) {
+                        throw blocked
+                    }
+                    parsed = EHHTMLParser.parseCatalog(
+                        html: html,
+                        currentToplistPage: toplistPageIndex,
+                        isPopular: source == .popular,
+                        isWatched: source == .watched,
+                        isToplist: source == .toplist
+                    )
+                }
+            }
+        }
+        guard !parsed.refs.isEmpty else {
+            if source == .watched, creds != nil, EHHTMLParser.hasNoWatchedTags(html: html) {
                 return GalleryPageResult(items: [], nextCursor: nil, totalCount: 0, sourceMode: mode, hasNoWatchedTags: true)
             }
             let nextCursor = source == .watched ? parsed.nextCursor : nil
@@ -1090,10 +1130,11 @@ public actor EHLiveService: ComicServiceProtocol {
         request.httpMethod = "GET"
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if let creds, Self.isPermittedCookieHost(url: archiveURL, credentials: creds) {
-            request.setValue(creds.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: archiveURL, credentials: creds), forHTTPHeaderField: "Cookie")
         }
-        let delegate = StrictHTTPSRedirectDelegate(credentials: creds)
+        let delegate = StrictHTTPSRedirectDelegate(credentials: creds, auxiliaryCookiesByRootHost: auxiliaryCookiesByRootHost)
         let (tempLocation, response) = try await session.download(for: request, delegate: delegate)
+        mergeCapturedAuxiliaryCookies(delegate.drainCapturedCookies(), revision: sessionRevision)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: tempLocation)
             if http.statusCode == 429 { throw ComicServiceError.rateLimited(retryAfterSeconds: 10) }
@@ -1378,8 +1419,8 @@ public actor EHLiveService: ComicServiceProtocol {
         request.httpBody = body
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
-        if let creds {
-            request.setValue(creds.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+        if let creds, Self.isPermittedCookieHost(url: url, credentials: creds) {
+            request.setValue(cookieHeader(for: url, credentials: creds), forHTTPHeaderField: "Cookie")
         }
 
         let (data, response) = try await performRequest(request, credentials: creds)
@@ -1471,7 +1512,9 @@ public actor EHLiveService: ComicServiceProtocol {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
-        request.setValue(creds.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+        if Self.isPermittedCookieHost(url: url, credentials: creds) {
+            request.setValue(cookieHeader(for: url, credentials: creds), forHTTPHeaderField: "Cookie")
+        }
 
         var items: [URLQueryItem] = [
             URLQueryItem(name: "ddact", value: action),
@@ -1641,7 +1684,7 @@ public actor EHLiveService: ComicServiceProtocol {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if isPermittedCookieHost(url: url, credentials: credentials) {
-            request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: url, credentials: credentials), forHTTPHeaderField: "Cookie")
         }
         let (data, response) = try await performRequest(request, credentials: credentials)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -1676,7 +1719,7 @@ public actor EHLiveService: ComicServiceProtocol {
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         let apiCredentials = host == "exhentai.org" ? credentials : nil
         if let apiCredentials, Self.isPermittedCookieHost(url: apiURL, credentials: apiCredentials) {
-            request.setValue(apiCredentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: apiURL, credentials: apiCredentials), forHTTPHeaderField: "Cookie")
         }
 
         await enforceBatchSpacing()
@@ -1695,12 +1738,30 @@ public actor EHLiveService: ComicServiceProtocol {
 
     // MARK: - Low-Level Safe Transport
 
+    /// Synchronizes server-issued account settings cookies (`sk`, `sp`, `star`, `hath_perks`)
+    /// by requesting `uconfig.php` once per session when `sk` has not yet been captured.
+    /// E-Hentai's `/watched` endpoint relies on `sk` to load the user's watched tag sets.
+    private func ensureSettingsKey(host: String, credentials: EHSessionCredentials) async throws {
+        guard auxiliaryCookiesByRootHost[host]?["sk"] == nil else { return }
+        guard let uconfigURL = URL(string: "https://\(host)/uconfig.php") else { return }
+        do {
+            _ = try await fetchText(url: uconfigURL, credentials: credentials)
+        } catch ComicServiceError.sessionExpired {
+            throw ComicServiceError.sessionExpired
+        } catch ComicServiceError.cancelled {
+            throw ComicServiceError.cancelled
+        } catch {
+            // Non-auth errors (e.g., transient error or mock fixture without /uconfig.php)
+            // should not block the caller from attempting /watched directly.
+        }
+    }
+
     private func fetchText(url: URL, credentials: EHSessionCredentials?) async throws -> (String, Int) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if let credentials, isPermittedCookieHost(url: url, credentials: credentials) {
-            request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: url, credentials: credentials), forHTTPHeaderField: "Cookie")
         }
 
         try Task.checkCancellation()
@@ -1736,7 +1797,7 @@ public actor EHLiveService: ComicServiceProtocol {
         request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if Self.isPermittedCookieHost(url: url, credentials: credentials) {
-            request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: url, credentials: credentials), forHTTPHeaderField: "Cookie")
         }
 
         request.httpBody = Self.encodeFormBody(fields.sorted { $0.key < $1.key })
@@ -1772,6 +1833,115 @@ public actor EHLiveService: ComicServiceProtocol {
         Self.isPermittedCookieHost(url: url, credentials: credentials)
     }
 
+    fileprivate static func rootCookieHost(for rawHostOrDomain: String) -> String? {
+        let cleaned = rawHostOrDomain
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if cleaned == "exhentai.org" || cleaned.hasSuffix(".exhentai.org") {
+            return "exhentai.org"
+        }
+        if cleaned == "e-hentai.org" || cleaned.hasSuffix(".e-hentai.org") {
+            return "e-hentai.org"
+        }
+        return nil
+    }
+
+    fileprivate static func extractAllowedAuxiliaryCookies(
+        from response: HTTPURLResponse,
+        credentials: EHSessionCredentials
+    ) -> [(rootHost: String, name: String, value: String?)] {
+        guard let responseURL = response.url,
+              Self.isPermittedCookieHost(url: responseURL, credentials: credentials) else {
+            return []
+        }
+        var headerMap: [String: String] = [:]
+        for (key, value) in response.allHeaderFields {
+            if let k = key as? String, let v = value as? String {
+                headerMap[k] = v
+            }
+        }
+        let parsedCookies = HTTPCookie.cookies(withResponseHeaderFields: headerMap, for: responseURL)
+        guard !parsedCookies.isEmpty else { return [] }
+
+        let now = Date()
+        var updates: [(rootHost: String, name: String, value: String?)] = []
+        for cookie in parsedCookies {
+            let name = cookie.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let rootHost = Self.rootCookieHost(for: cookie.domain)
+                ?? Self.rootCookieHost(for: responseURL.host() ?? "")
+            guard let rootHost else { continue }
+            let isAllowed = allowedAuxiliaryCookieNames.contains(name)
+                || (name == "igneous" && rootHost == "exhentai.org")
+            guard isAllowed, name != "nw" else { continue }
+
+            let value = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isExpired = cookie.expiresDate.map { $0 <= now } ?? false
+            let isCleared = isExpired
+                || value.isEmpty
+                || value.lowercased() == "deleted"
+                || (name == "igneous" && (value.lowercased() == "mystery" || value == "0"))
+                || ((name == "sk" || name == "star") && value == "0")
+            if isCleared {
+                updates.append((rootHost: rootHost, name: name, value: nil))
+            } else if EHSessionCredentials.isValidCookieValue(value) {
+                updates.append((rootHost: rootHost, name: name, value: value))
+            }
+        }
+        return updates
+    }
+
+    fileprivate static func buildCookieHeader(
+        for url: URL,
+        credentials: EHSessionCredentials,
+        auxiliaryCookiesByRootHost: [String: [String: String]]
+    ) -> String {
+        let rootHost = url.host().flatMap(Self.rootCookieHost(for:))
+        var aux = rootHost.flatMap { auxiliaryCookiesByRootHost[$0] } ?? [:]
+        if rootHost == "exhentai.org", aux["star"] == nil,
+           let eStar = auxiliaryCookiesByRootHost["e-hentai.org"]?["star"] {
+            aux["star"] = eStar
+        }
+
+        var parts: [String] = []
+        if EHSessionCredentials.isValidCookieValue(credentials.memberID) {
+            parts.append("ipb_member_id=\(credentials.memberID)")
+        }
+        if EHSessionCredentials.isValidCookieValue(credentials.passHash) {
+            parts.append("ipb_pass_hash=\(credentials.passHash)")
+        }
+        let effectiveIgneous = (rootHost == "exhentai.org" ? aux.removeValue(forKey: "igneous") : nil) ?? credentials.igneous
+        if let effectiveIgneous, !effectiveIgneous.isEmpty, EHSessionCredentials.isValidCookieValue(effectiveIgneous) {
+            parts.append("igneous=\(effectiveIgneous)")
+        }
+
+        for key in aux.keys.sorted() {
+            guard allowedAuxiliaryCookieNames.contains(key),
+                  let val = aux[key],
+                  EHSessionCredentials.isValidCookieValue(val) else { continue }
+            parts.append("\(key)=\(val)")
+        }
+        return parts.joined(separator: "; ")
+    }
+
+    private func cookieHeader(for url: URL, credentials: EHSessionCredentials) -> String {
+        Self.buildCookieHeader(for: url, credentials: credentials, auxiliaryCookiesByRootHost: auxiliaryCookiesByRootHost)
+    }
+
+    private func mergeCapturedAuxiliaryCookies(
+        _ updates: [(rootHost: String, name: String, value: String?)],
+        revision: UUID
+    ) {
+        guard revision == sessionRevision, !updates.isEmpty else { return }
+        for update in updates {
+            if let value = update.value {
+                auxiliaryCookiesByRootHost[update.rootHost, default: [:]][update.name] = value
+            } else {
+                auxiliaryCookiesByRootHost[update.rootHost]?.removeValue(forKey: update.name)
+            }
+        }
+    }
+
     /// Validates that binary data begins with a known raster image header (JPEG/PNG/GIF/WebP/BMP/HEIF/AVIF).
     public static func isValidRasterImageData(_ data: Data) -> Bool {
         guard data.count >= 12 else { return false }
@@ -1803,7 +1973,7 @@ public actor EHLiveService: ComicServiceProtocol {
         request.httpMethod = "GET"
         request.setValue("ios-comic-client/1.0", forHTTPHeaderField: "User-Agent")
         if let credentials, Self.isPermittedCookieHost(url: url, credentials: credentials) {
-            request.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            request.setValue(cookieHeader(for: url, credentials: credentials), forHTTPHeaderField: "Cookie")
         }
 
         try Task.checkCancellation()
@@ -1835,10 +2005,18 @@ public actor EHLiveService: ComicServiceProtocol {
         if let url = request.url, url.scheme?.lowercased() != "https" {
             throw ComicServiceError.serviceBlocked(reason: "Insecure non-HTTPS request blocked.")
         }
-        let redirectDelegate = StrictHTTPSRedirectDelegate(credentials: credentials)
+        let redirectDelegate = StrictHTTPSRedirectDelegate(
+            credentials: credentials,
+            auxiliaryCookiesByRootHost: auxiliaryCookiesByRootHost
+        )
         let revision = sessionRevision
         do {
             let (data, response) = try await session.data(for: request, delegate: redirectDelegate)
+            mergeCapturedAuxiliaryCookies(redirectDelegate.drainCapturedCookies(), revision: revision)
+            if let credentials, let http = response as? HTTPURLResponse {
+                let updates = Self.extractAllowedAuxiliaryCookies(from: http, credentials: credentials)
+                mergeCapturedAuxiliaryCookies(updates, revision: revision)
+            }
             if let credentials, let requestURL = request.url, let http = response as? HTTPURLResponse,
                let responseURL = http.url,
                Self.isPermittedCookieHost(url: requestURL, credentials: credentials),
@@ -1891,9 +2069,24 @@ public actor EHLiveService: ComicServiceProtocol {
 
 private final class StrictHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let credentials: EHSessionCredentials?
+    private let lock = NSLock()
+    private var auxiliaryCookiesByRootHost: [String: [String: String]]
+    private var capturedUpdates: [(rootHost: String, name: String, value: String?)] = []
 
-    init(credentials: EHSessionCredentials?) {
+    init(
+        credentials: EHSessionCredentials?,
+        auxiliaryCookiesByRootHost: [String: [String: String]] = [:]
+    ) {
         self.credentials = credentials
+        self.auxiliaryCookiesByRootHost = auxiliaryCookiesByRootHost
+    }
+
+    func drainCapturedCookies() -> [(rootHost: String, name: String, value: String?)] {
+        lock.withLock {
+            let out = capturedUpdates
+            capturedUpdates.removeAll()
+            return out
+        }
     }
 
     func urlSession(
@@ -1902,13 +2095,36 @@ private final class StrictHTTPSRedirectDelegate: NSObject, URLSessionTaskDelegat
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> URLRequest? {
+        if let credentials {
+            let updates = EHLiveService.extractAllowedAuxiliaryCookies(from: response, credentials: credentials)
+            if !updates.isEmpty {
+                lock.withLock {
+                    capturedUpdates.append(contentsOf: updates)
+                    for update in updates {
+                        if let value = update.value {
+                            auxiliaryCookiesByRootHost[update.rootHost, default: [:]][update.name] = value
+                        } else {
+                            auxiliaryCookiesByRootHost[update.rootHost]?.removeValue(forKey: update.name)
+                        }
+                    }
+                }
+            }
+        }
         guard let targetURL = request.url, targetURL.scheme?.lowercased() == "https" else {
             // Block any redirect that downgrades to non-HTTPS
             return nil
         }
         var sanitized = request
         if let credentials, EHLiveService.isPermittedCookieHost(url: targetURL, credentials: credentials) {
-            sanitized.setValue(credentials.cookieHeaderValue, forHTTPHeaderField: "Cookie")
+            let currentAux = lock.withLock { auxiliaryCookiesByRootHost }
+            sanitized.setValue(
+                EHLiveService.buildCookieHeader(
+                    for: targetURL,
+                    credentials: credentials,
+                    auxiliaryCookiesByRootHost: currentAux
+                ),
+                forHTTPHeaderField: "Cookie"
+            )
         } else {
             sanitized.setValue(nil, forHTTPHeaderField: "Cookie")
         }

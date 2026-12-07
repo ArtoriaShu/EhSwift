@@ -27,6 +27,7 @@ public struct AccountWebSignInSheet: View {
     @State private var isLoading: Bool = true
     @State private var pageError: String?
     @State private var detectedSession: DetectedSession?
+    @State private var isClosing = false
     @State private var statusMessage: String?
     @State private var reloadToken: Int = 0
     @State private var navigateURL: URL?
@@ -54,81 +55,132 @@ public struct AccountWebSignInSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                addressAndStatusHeader
-                Divider()
-                EphemeralLoginWebView(
-                    initialURL: Self.loginURL,
-                    reloadToken: reloadToken,
-                    navigateURL: navigateURL,
-                    navigateToken: navigateToken,
-                    inspectCookiesToken: inspectCookiesToken,
-                    onNavigationStateChanged: { host, loading, errorMessage in
-                        if let host, !host.isEmpty {
-                            currentHost = host
-                        }
-                        isLoading = loading
-                        pageError = errorMessage
-                    },
-                    onCookiesEvaluated: { session, wasManualCheck in
-                        detectedSession = session
-                        if let session {
-                            if targetHost == "exhentai.org", !hasValidExHentaiIgneous {
-                                if saveImmediatelyOnNextInspection {
-                                    saveImmediatelyOnNextInspection = false
-                                    statusMessage = l10n.t(
-                                        en: "ExHentai requires a valid igneous cookie. Tap \"Continue to ExHentai\" above with an authorized account, or switch Target Site to E-Hentai.",
-                                        zhHans: "访问 ExHentai 需要有效的 igneous Cookie。请先点击上方「前往 ExHentai 验证」，或切换目标站点为 E-Hentai。",
-                                        zhHant: "存取 ExHentai 需要有效的 igneous Cookie。請先點擊上方「前往 ExHentai 驗證」，或切換目標站點為 E-Hentai。",
-                                        ja: "ExHentai には有効な igneous Cookie が必要です。上の「ExHentai へ進む」をタップするか、E-Hentai に切り替えてください。"
-                                    )
-                                    ComicHaptics.warning()
-                                }
-                            } else {
-                                statusMessage = nil
-                                if saveImmediatelyOnNextInspection {
-                                    saveImmediatelyOnNextInspection = false
-                                    commitSession(session)
-                                }
-                            }
-                        } else if wasManualCheck {
-                            saveImmediatelyOnNextInspection = false
-                            statusMessage = l10n.t(
-                                en: "Complete sign-in in the page below first so session cookies are issued.",
-                                zhHans: "请先在下方网页中完成登录，等待会话 Cookie 下发后再保存。",
-                                zhHant: "請先在下方網頁中完成登入，等待連線 Cookie 下發後再儲存。",
-                                ja: "下のページでサインインを完了し、セッション Cookie が発行されてから保存してください。"
-                            )
-                            ComicHaptics.warning()
-                        }
-                    }
-                )
-                .ignoresSafeArea(edges: .bottom)
-            }
-            .navigationTitle(
-                targetHost == "exhentai.org"
-                    ? l10n.t(en: "Sign In (ExHentai)", zhHans: "登录 ExHentai", zhHant: "登入 ExHentai", ja: "サインイン (ExHentai)")
-                    : l10n.t(en: "Sign In (E-Hentai)", zhHans: "登录 E-Hentai", zhHant: "登入 E-Hentai", ja: "サインイン (E-Hentai)")
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(l10n.cancel) {
-                        clearTransientState()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.t(en: "Save Session", zhHans: "保存会话", zhHant: "儲存連線", ja: "セッション保存")) {
-                        handleSaveTapped()
-                    }
-                    .fontWeight(.semibold)
-                }
+        sheetContent
+            .onChange(of: targetHost) {
+                clearTransientState()
+                statusMessage = nil
             }
             .onDisappear {
+                isClosing = true
                 clearTransientState()
             }
+    }
+
+    private var signInTitle: String {
+        targetHost == "exhentai.org"
+            ? l10n.t(en: "Sign In (ExHentai)", zhHans: "登录 ExHentai", zhHant: "登入 ExHentai", ja: "サインイン (ExHentai)")
+            : l10n.t(en: "Sign In (E-Hentai)", zhHans: "登录 E-Hentai", zhHant: "登入 E-Hentai", ja: "サインイン (E-Hentai)")
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(signInTitle)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                cancelButton
+                    .keyboardShortcut(.cancelAction)
+                saveButton
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Color.comicSecondarySystemBackground)
+            Divider()
+            browserContent
+        }
+        .comicSheetFrame(minWidth: 720, idealWidth: 900, minHeight: 560, idealHeight: 720)
+        #else
+        NavigationStack {
+            browserContent
+                .navigationTitle(signInTitle)
+                .comicInlineNavigationTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        cancelButton
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        saveButton
+                    }
+                }
+        }
+        #endif
+    }
+
+    private var cancelButton: some View {
+        Button(l10n.cancel) {
+            isClosing = true
+            clearTransientState()
+            dismiss()
+        }
+    }
+
+    private var saveButton: some View {
+        Button(l10n.t(en: "Extract & Sign In", zhHans: "提取并登录", zhHant: "擷取並登入", ja: "取得してサインイン")) {
+            handleSaveTapped()
+        }
+        .fontWeight(.semibold)
+    }
+
+    private var browserContent: some View {
+        VStack(spacing: 0) {
+            addressAndStatusHeader
+            Divider()
+            EphemeralLoginWebView(
+                initialURL: Self.loginURL,
+                targetHost: targetHost,
+                reloadToken: reloadToken,
+                navigateURL: navigateURL,
+                navigateToken: navigateToken,
+                inspectCookiesToken: inspectCookiesToken,
+                onNavigationStateChanged: { host, loading, errorMessage in
+                    guard !isClosing else { return }
+                    if let host, !host.isEmpty {
+                        currentHost = host
+                    }
+                    isLoading = loading
+                    pageError = errorMessage
+                },
+                onCookiesEvaluated: { session, inspectedHost, wasManualCheck in
+                    guard !isClosing, inspectedHost == targetHost else { return }
+                    detectedSession = session
+                    if let session {
+                        if targetHost == "exhentai.org", !hasValidExHentaiIgneous {
+                            if wasManualCheck && saveImmediatelyOnNextInspection {
+                                saveImmediatelyOnNextInspection = false
+                                statusMessage = l10n.t(
+                                    en: "ExHentai requires a valid igneous cookie. Tap \"Continue to ExHentai\" above with an authorized account, or switch Target Site to E-Hentai.",
+                                    zhHans: "访问 ExHentai 需要有效的 igneous Cookie。请先点击上方「前往 ExHentai 验证」，或切换目标站点为 E-Hentai。",
+                                    zhHant: "存取 ExHentai 需要有效的 igneous Cookie。請先點擊上方「前往 ExHentai 驗證」，或切換目標站點為 E-Hentai。",
+                                    ja: "ExHentai には有効な igneous Cookie が必要です。上の「ExHentai へ進む」をタップするか、E-Hentai に切り替えてください。"
+                                )
+                                ComicHaptics.warning()
+                            }
+                        } else {
+                            statusMessage = nil
+                            if wasManualCheck && saveImmediatelyOnNextInspection {
+                                saveImmediatelyOnNextInspection = false
+                                commitSession(session)
+                            }
+                        }
+                    } else if wasManualCheck {
+                        saveImmediatelyOnNextInspection = false
+                        statusMessage = l10n.t(
+                            en: "Complete sign-in in the page below first so session cookies are issued.",
+                            zhHans: "请先在下方网页中完成登录，等待会话 Cookie 下发后再保存。",
+                            zhHant: "請先在下方網頁中完成登入，等待連線 Cookie 下發後再儲存。",
+                            ja: "下のページでサインインを完了し、セッション Cookie が発行されてから保存してください。"
+                        )
+                        ComicHaptics.warning()
+                    }
+                }
+            )
+            #if os(iOS)
+            .ignoresSafeArea(edges: .bottom)
+            #endif
         }
     }
 
@@ -137,8 +189,8 @@ public struct AccountWebSignInSheet: View {
     private var addressAndStatusHeader: some View {
         VStack(alignment: .leading, spacing: 8) {
             Picker(l10n.t(en: "Target Site", zhHans: "目标站点", zhHant: "目標站點", ja: "対象サイト"), selection: $targetHost) {
-                Text(l10n.t(en: "E-Hentai", zhHans: "E-Hentai（表站）", zhHant: "E-Hentai（表站）", ja: "E-Hentai（表）")).tag("e-hentai.org")
-                Text(l10n.t(en: "ExHentai", zhHans: "ExHentai（里站）", zhHant: "ExHentai（裡站）", ja: "ExHentai（裏）")).tag("exhentai.org")
+                Text("E-Hentai").tag("e-hentai.org")
+                Text("ExHentai").tag("exhentai.org")
             }
             .pickerStyle(.segmented)
 
@@ -212,16 +264,16 @@ public struct AccountWebSignInSheet: View {
                     Text(
                         targetHost == "exhentai.org"
                             ? l10n.t(
-                                en: "ExHentai session (igneous) verified. Tap Save Session to store in Keychain.",
-                                zhHans: "已验证 ExHentai 会话 (igneous)，点击右上角「保存会话」即可存入钥匙串。",
-                                zhHant: "已驗證 ExHentai 連線 (igneous)，點擊右上角「儲存連線」即可存入鑰匙圈。",
-                                ja: "ExHentai セッション (igneous) を確認しました。「セッション保存」をタップしてください。"
+                                en: "ExHentai session (igneous) verified. Choose Extract & Sign In to save it to Keychain.",
+                                zhHans: "已验证 ExHentai 会话 (igneous)，选择「提取并登录」即可存入钥匙串。",
+                                zhHant: "已驗證 ExHentai 連線 (igneous)，選擇「擷取並登入」即可存入鑰匙圈。",
+                                ja: "ExHentai セッション (igneous) を確認しました。「取得してサインイン」を選択してください。"
                             )
                             : l10n.t(
-                                en: "E-Hentai session detected. Tap Save Session to store in Keychain.",
-                                zhHans: "已检测到 E-Hentai 登录会话，点击右上角「保存会话」即可存入钥匙串。",
-                                zhHant: "已偵測到 E-Hentai 登入連線，點擊右上角「儲存連線」即可存入鑰匙圈。",
-                                ja: "E-Hentai セッションを検出しました。「セッション保存」をタップしてください。"
+                                en: "E-Hentai session detected. Choose Extract & Sign In to save it to Keychain.",
+                                zhHans: "已检测到 E-Hentai 登录会话，选择「提取并登录」即可存入钥匙串。",
+                                zhHant: "已偵測到 E-Hentai 登入連線，選擇「擷取並登入」即可存入鑰匙圈。",
+                                ja: "E-Hentai セッションを検出しました。「取得してサインイン」を選択してください。"
                             )
                     )
                     .font(.caption)
@@ -274,23 +326,15 @@ public struct AccountWebSignInSheet: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Color.comicSecondarySystemBackground)
     }
 
     // MARK: - Actions
 
     private func handleSaveTapped() {
-        if let session = detectedSession {
-            if targetHost == "exhentai.org", !hasValidExHentaiIgneous {
-                saveImmediatelyOnNextInspection = true
-                inspectCookiesToken &+= 1
-            } else {
-                commitSession(session)
-            }
-        } else {
-            saveImmediatelyOnNextInspection = true
-            inspectCookiesToken &+= 1
-        }
+        guard !isClosing else { return }
+        saveImmediatelyOnNextInspection = true
+        inspectCookiesToken &+= 1
     }
 
     private func commitSession(_ session: DetectedSession) {
@@ -298,6 +342,7 @@ public struct AccountWebSignInSheet: View {
         let passHash = session.passHash
         let igneous = session.igneous
         let chosenHost = targetHost
+        isClosing = true
         clearTransientState()
         onSignedIn(memberID, passHash, igneous, chosenHost)
         dismiss()
@@ -311,51 +356,57 @@ public struct AccountWebSignInSheet: View {
 
 // MARK: - Non-Persistent WKWebView Wrapper
 
-private struct EphemeralLoginWebView: UIViewRepresentable {
+@MainActor
+private struct EphemeralLoginWebView {
     let initialURL: URL
+    let targetHost: String
     let reloadToken: Int
     let navigateURL: URL?
     let navigateToken: Int
     let inspectCookiesToken: Int
     let onNavigationStateChanged: @MainActor (_ host: String?, _ isLoading: Bool, _ errorMessage: String?) -> Void
-    let onCookiesEvaluated: @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ wasManualCheck: Bool) -> Void
+    let onCookiesEvaluated: @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ targetHost: String, _ wasManualCheck: Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
+            targetHost: targetHost,
             onNavigationStateChanged: onNavigationStateChanged,
             onCookiesEvaluated: onCookiesEvaluated
         )
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    private func makeWebView(coordinator: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
-        configuration.websiteDataStore.httpCookieStore.add(context.coordinator)
+        configuration.websiteDataStore.httpCookieStore.add(coordinator)
 
-        context.coordinator.lastReloadToken = reloadToken
-        context.coordinator.lastNavigateToken = navigateToken
-        context.coordinator.lastInspectCookiesToken = inspectCookiesToken
+        coordinator.lastReloadToken = reloadToken
+        coordinator.lastNavigateToken = navigateToken
+        coordinator.lastInspectCookiesToken = inspectCookiesToken
 
         let request = URLRequest(url: initialURL, cachePolicy: .reloadIgnoringLocalCacheData)
         webView.load(request)
         return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.onNavigationStateChanged = onNavigationStateChanged
-        context.coordinator.onCookiesEvaluated = onCookiesEvaluated
+    private func updateWebView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.onNavigationStateChanged = onNavigationStateChanged
+        coordinator.onCookiesEvaluated = onCookiesEvaluated
 
-        if context.coordinator.lastNavigateToken != navigateToken, let url = navigateURL {
-            context.coordinator.lastNavigateToken = navigateToken
+        let targetChanged = coordinator.targetHost != targetHost
+        coordinator.targetHost = targetHost
+
+        if coordinator.lastNavigateToken != navigateToken, let url = navigateURL {
+            coordinator.lastNavigateToken = navigateToken
             webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         }
 
-        if context.coordinator.lastReloadToken != reloadToken {
-            context.coordinator.lastReloadToken = reloadToken
+        if coordinator.lastReloadToken != reloadToken {
+            coordinator.lastReloadToken = reloadToken
             if webView.url != nil {
                 webView.reload()
             } else {
@@ -363,16 +414,18 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
             }
         }
 
-        if context.coordinator.lastInspectCookiesToken != inspectCookiesToken {
-            context.coordinator.lastInspectCookiesToken = inspectCookiesToken
-            context.coordinator.inspectCookies(
+        let wasManualCheck = coordinator.lastInspectCookiesToken != inspectCookiesToken
+        if wasManualCheck || targetChanged {
+            coordinator.lastInspectCookiesToken = inspectCookiesToken
+            coordinator.inspectCookies(
                 in: webView.configuration.websiteDataStore.httpCookieStore,
-                wasManualCheck: true
+                wasManualCheck: wasManualCheck
             )
         }
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    private static func dismantleWebView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
         webView.navigationDelegate = nil
         webView.configuration.websiteDataStore.httpCookieStore.remove(coordinator)
         webView.stopLoading()
@@ -381,47 +434,73 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKHTTPCookieStoreObserver {
         var onNavigationStateChanged: @MainActor (_ host: String?, _ isLoading: Bool, _ errorMessage: String?) -> Void
-        var onCookiesEvaluated: @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ wasManualCheck: Bool) -> Void
+        var onCookiesEvaluated: @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ targetHost: String, _ wasManualCheck: Bool) -> Void
 
         var lastReloadToken: Int = 0
         var lastNavigateToken: Int = 0
         var lastInspectCookiesToken: Int = 0
+        var targetHost: String
+        var isDismantled: Bool = false
 
         init(
+            targetHost: String,
             onNavigationStateChanged: @escaping @MainActor (_ host: String?, _ isLoading: Bool, _ errorMessage: String?) -> Void,
-            onCookiesEvaluated: @escaping @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ wasManualCheck: Bool) -> Void
+            onCookiesEvaluated: @escaping @MainActor (_ session: AccountWebSignInSheet.DetectedSession?, _ targetHost: String, _ wasManualCheck: Bool) -> Void
         ) {
+            self.targetHost = targetHost
             self.onNavigationStateChanged = onNavigationStateChanged
             self.onCookiesEvaluated = onCookiesEvaluated
         }
 
-        // Enforce HTTPS-only navigation restricted to official E-Hentai / ExHentai domains
+        // Enforce HTTPS-only main-frame navigation restricted to official E-Hentai / ExHentai domains,
+        // while permitting official security-verification subframes (e.g. Cloudflare Turnstile / hCaptcha)
+        // so users can complete interactive browser verification normally.
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url else {
+            guard !isDismantled, let url = navigationAction.request.url else {
                 return .cancel
             }
+            return Self.navigationPolicy(for: url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true)
+        }
+
+        private static func navigationPolicy(for url: URL, isMainFrame: Bool) -> WKNavigationActionPolicy {
             let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "about" {
+            if scheme == "about" || (!isMainFrame && scheme == "blob") {
                 return .allow
             }
             guard scheme == "https", let host = url.host?.lowercased() else {
                 return .cancel
             }
-            let allowedRoots = ["e-hentai.org", "exhentai.org"]
-            let isOfficial = allowedRoots.contains { root in
+            let officialRoots = ["e-hentai.org", "exhentai.org"]
+            if officialRoots.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+                return .allow
+            }
+            guard !isMainFrame else {
+                return .cancel
+            }
+            let verificationSubframeRoots = [
+                "cloudflare.com",
+                "cloudflareinsights.com",
+                "hcaptcha.com",
+                "recaptcha.net",
+                "google.com",
+                "gstatic.com"
+            ]
+            let isVerificationSubframe = verificationSubframeRoots.contains { root in
                 host == root || host.hasSuffix(".\(root)")
             }
-            return isOfficial ? .allow : .cancel
+            return isVerificationSubframe ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard !isDismantled else { return }
             onNavigationStateChanged(webView.url?.host, true, nil)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !isDismantled else { return }
             onNavigationStateChanged(webView.url?.host, false, nil)
             inspectCookies(in: webView.configuration.websiteDataStore.httpCookieStore, wasManualCheck: false)
         }
@@ -443,15 +522,17 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
         }
 
         func inspectCookies(in cookieStore: WKHTTPCookieStore, wasManualCheck: Bool) {
+            guard !isDismantled else { return }
+            let inspectedHost = targetHost
             cookieStore.getAllCookies { [weak self] cookies in
-                let session = Self.extractEHSession(from: cookies)
-                Task { @MainActor [weak self] in
-                    self?.onCookiesEvaluated(session, wasManualCheck)
-                }
+                guard let self, !self.isDismantled, self.targetHost == inspectedHost else { return }
+                let session = Self.extractEHSession(from: cookies, targetHost: inspectedHost)
+                self.onCookiesEvaluated(session, inspectedHost, wasManualCheck)
             }
         }
 
         private func handleNavigationError(_ error: any Error, host: String?) {
+            guard !isDismantled else { return }
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 onNavigationStateChanged(host, false, nil)
@@ -460,55 +541,118 @@ private struct EphemeralLoginWebView: UIViewRepresentable {
             onNavigationStateChanged(host, false, LogRedactor.redact(error.localizedDescription))
         }
 
-        private nonisolated static func extractEHSession(
-            from cookies: [HTTPCookie]
+        private struct CookieScope: Hashable {
+            // Keep the leading dot to distinguish domain cookies from host-only cookies.
+            let domain: String
+            let path: String
+
+            var host: String { domain.hasPrefix(".") ? String(domain.dropFirst()) : domain }
+
+            func belongs(to root: String) -> Bool {
+                host == root || host.hasSuffix(".\(root)")
+            }
+        }
+
+        private static func extractEHSession(
+            from cookies: [HTTPCookie],
+            targetHost: String
         ) -> AccountWebSignInSheet.DetectedSession? {
-            var memberID: String?
-            var passHash: String?
-            var igneous: String?
+            let targetHost = targetHost.lowercased()
+            let now = Date()
+            var valuesByScope: [CookieScope: [String: Set<String>]] = [:]
 
             for cookie in cookies {
-                let domain = cookie.domain.lowercased()
-                let isAllowedDomain = domain == "e-hentai.org"
-                    || domain.hasSuffix(".e-hentai.org")
-                    || domain == "exhentai.org"
-                    || domain.hasSuffix(".exhentai.org")
-                guard isAllowedDomain else { continue }
-
-                if let expiresDate = cookie.expiresDate, expiresDate <= Date() {
-                    continue
-                }
+                let scope = CookieScope(
+                    domain: cookie.domain.lowercased(),
+                    path: cookie.path.isEmpty ? "/" : cookie.path
+                )
+                guard scope.belongs(to: "e-hentai.org") || scope.belongs(to: "exhentai.org"),
+                      cookie.expiresDate.map({ $0 > now }) ?? true else { continue }
 
                 let value = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !value.isEmpty, value != "0", value.lowercased() != "deleted" else {
+                guard !value.isEmpty, value != "0", value.lowercased() != "deleted" else { continue }
+                switch cookie.name {
+                case "ipb_member_id", "ipb_pass_hash":
+                    break
+                case "igneous":
+                    guard scope.belongs(to: "exhentai.org"), value.lowercased() != "mystery" else { continue }
+                default:
+                    continue
+                }
+                valuesByScope[scope, default: [:]][cookie.name, default: []].insert(value)
+            }
+
+            func hostRank(_ scope: CookieScope) -> Int {
+                if scope.host == targetHost { return 0 }
+                return scope.belongs(to: targetHost) ? 1 : 2
+            }
+
+            let scopes = valuesByScope.keys.sorted {
+                (hostRank($0), $0.path != "/" ? 1 : 0, $0.domain, $0.path)
+                    < (hostRank($1), $1.path != "/" ? 1 : 0, $1.domain, $1.path)
+            }
+
+            for scope in scopes {
+                let values = valuesByScope[scope] ?? [:]
+                guard let ids = values["ipb_member_id"], ids.count == 1, let memberID = ids.first,
+                      let hashes = values["ipb_pass_hash"], hashes.count == 1, let passHash = hashes.first else {
                     continue
                 }
 
-                switch cookie.name {
-                case "ipb_member_id":
-                    memberID = value
-                case "ipb_pass_hash":
-                    passHash = value
-                case "igneous":
-                    if value.lowercased() != "mystery" {
-                        igneous = value
-                    }
-                default:
-                    break
-                }
-            }
+                let exHentaiScopes = [
+                    scope,
+                    CookieScope(domain: ".exhentai.org", path: "/"),
+                    CookieScope(domain: "exhentai.org", path: "/")
+                ]
+                let igneous = exHentaiScopes.lazy.compactMap { exScope -> String? in
+                    guard exScope.belongs(to: "exhentai.org"),
+                          let exValues = valuesByScope[exScope],
+                          exValues["ipb_member_id"].map({ $0 == [memberID] }) ?? true,
+                          exValues["ipb_pass_hash"].map({ $0 == [passHash] }) ?? true,
+                          let tokens = exValues["igneous"], tokens.count == 1 else { return nil }
+                    return tokens.first
+                }.first
 
-            guard let memberID, let passHash else {
-                return nil
+                return AccountWebSignInSheet.DetectedSession(
+                    memberID: memberID,
+                    passHash: passHash,
+                    igneous: igneous
+                )
             }
-            return AccountWebSignInSheet.DetectedSession(
-                memberID: memberID,
-                passHash: passHash,
-                igneous: igneous
-            )
+            return nil
         }
     }
 }
+
+#if os(iOS)
+extension EphemeralLoginWebView: UIViewRepresentable {
+    func makeUIView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        dismantleWebView(webView, coordinator: coordinator)
+    }
+}
+#elseif os(macOS)
+extension EphemeralLoginWebView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        dismantleWebView(webView, coordinator: coordinator)
+    }
+}
+#endif
 
 // MARK: - Site Settings (uconfig.php) Ephemeral WebView Sheet
 
@@ -542,74 +686,117 @@ public struct SiteSettingsWebSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                headerStrip
-                Divider()
-                if !hasLoadedCredentials {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(
-                            l10n.t(
-                                en: "Preparing private session…",
-                                zhHans: "正在准备隐私会话…",
-                                zhHant: "正在準備隱私連線…",
-                                ja: "プライベートセッションを準備中…"
-                            )
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    EphemeralSiteSettingsWebView(
-                        targetURL: targetURL,
-                        host: activeHost,
-                        credentials: credentials,
-                        reloadToken: reloadToken,
-                        onNavigationStateChanged: { host, loading, errorMsg in
-                            if let host, !host.isEmpty {
-                                currentHost = host
-                            }
-                            isLoading = loading
-                            pageError = errorMsg
-                        }
-                    )
-                    .ignoresSafeArea(edges: .bottom)
-                }
-            }
-            .navigationTitle(
-                l10n.t(
-                    en: "Site Settings (uconfig.php)",
-                    zhHans: "站点设置 (uconfig.php)",
-                    zhHant: "站點設定 (uconfig.php)",
-                    ja: "サイト設定 (uconfig.php)"
-                )
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(l10n.done) {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        pageError = nil
-                        reloadToken &+= 1
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .disabled(!hasLoadedCredentials)
-                    .accessibilityLabel(l10n.refresh)
-                }
-            }
+        sheetContent
             .task {
+                guard !store.isAppLocked else { return }
                 let loaded = await store.liveService.loadSession()
-                self.credentials = loaded
-                self.currentHost = loaded?.host ?? store.activeLiveHost
-                self.hasLoadedCredentials = true
+                guard !Task.isCancelled, !store.isAppLocked else { return }
+                credentials = loaded
+                currentHost = loaded?.host ?? store.activeLiveHost
+                hasLoadedCredentials = true
+            }
+            .onDisappear {
+                let service = store.liveService
+                Task { await service.invalidateAuxiliarySessionCookies() }
+            }
+    }
+
+    private var sheetTitle: String {
+        l10n.t(en: "Site Settings", zhHans: "站点设置", zhHant: "站點設定", ja: "サイト設定")
+    }
+
+    @ViewBuilder
+    private var sheetContent: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(sheetTitle)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                reloadButton
+                    .buttonStyle(.bordered)
+                doneButton
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Color.comicSecondarySystemBackground)
+            Divider()
+            browserContent
+        }
+        .comicSheetFrame(minWidth: 720, idealWidth: 900, minHeight: 560, idealHeight: 720)
+        #else
+        NavigationStack {
+            browserContent
+                .navigationTitle(sheetTitle)
+                .comicInlineNavigationTitle()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        doneButton
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        reloadButton
+                    }
+                }
+        }
+        #endif
+    }
+
+    private var doneButton: some View {
+        Button(l10n.done) { dismiss() }
+            .fontWeight(.semibold)
+    }
+
+    private var reloadButton: some View {
+        Button {
+            guard !store.isAppLocked else { return }
+            pageError = nil
+            reloadToken &+= 1
+        } label: {
+            Image(systemName: "arrow.clockwise")
+        }
+        .disabled(!hasLoadedCredentials)
+        .accessibilityLabel(l10n.refresh)
+    }
+
+    private var browserContent: some View {
+        VStack(spacing: 0) {
+            headerStrip
+            Divider()
+            if !hasLoadedCredentials {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(
+                        l10n.t(
+                            en: "Preparing private session…",
+                            zhHans: "正在准备隐私会话…",
+                            zhHant: "正在準備隱私連線…",
+                            ja: "プライベートセッションを準備中…"
+                        )
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                EphemeralSiteSettingsWebView(
+                    targetURL: targetURL,
+                    host: activeHost,
+                    credentials: credentials,
+                    reloadToken: reloadToken,
+                    onNavigationStateChanged: { host, loading, errorMsg in
+                        if let host, !host.isEmpty {
+                            currentHost = host
+                        }
+                        isLoading = loading
+                        pageError = errorMsg
+                    }
+                )
+                #if os(iOS)
+                .ignoresSafeArea(edges: .bottom)
+                #endif
             }
         }
     }
@@ -657,11 +844,12 @@ public struct SiteSettingsWebSheet: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .background(Color.comicSecondarySystemBackground)
     }
 }
 
-private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
+@MainActor
+private struct EphemeralSiteSettingsWebView {
     let targetURL: URL
     let host: String
     let credentials: EHSessionCredentials?
@@ -672,54 +860,61 @@ private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
         Coordinator(onNavigationStateChanged: onNavigationStateChanged)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    private func makeWebView(coordinator: Coordinator) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
-        context.coordinator.lastReloadToken = reloadToken
+        coordinator.lastReloadToken = reloadToken
 
         let cookies = Self.makeSessionCookies(credentials: credentials, host: host)
         let urlToLoad = targetURL
         let cookieStore = configuration.websiteDataStore.httpCookieStore
 
-        Task { @MainActor in
+        coordinator.initialLoadTask = Task { @MainActor [weak webView, weak coordinator] in
+            defer { coordinator?.initialLoadTask = nil }
             for cookie in cookies {
+                guard !Task.isCancelled, coordinator?.isDismantled == false else { return }
                 await cookieStore.setCookie(cookie)
             }
-            webView.load(URLRequest(url: urlToLoad, cachePolicy: .reloadIgnoringLocalCacheData))
+            guard !Task.isCancelled, coordinator?.isDismantled == false else { return }
+            webView?.load(URLRequest(url: urlToLoad, cachePolicy: .reloadIgnoringLocalCacheData))
         }
 
         return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.onNavigationStateChanged = onNavigationStateChanged
-        if context.coordinator.lastReloadToken != reloadToken {
-            context.coordinator.lastReloadToken = reloadToken
-            if webView.url != nil {
-                webView.reload()
-            } else {
-                webView.load(URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData))
-            }
+    private func updateWebView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.onNavigationStateChanged = onNavigationStateChanged
+        guard coordinator.lastReloadToken != reloadToken else { return }
+        coordinator.lastReloadToken = reloadToken
+        guard coordinator.initialLoadTask == nil else { return }
+        if webView.url != nil {
+            webView.reload()
+        } else {
+            webView.load(URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalCacheData))
         }
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    private static func dismantleWebView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.isDismantled = true
+        coordinator.initialLoadTask?.cancel()
         webView.navigationDelegate = nil
         webView.stopLoading()
     }
 
     private static func makeSessionCookies(credentials: EHSessionCredentials?, host: String) -> [HTTPCookie] {
         guard let credentials else { return [] }
+        let host = host.lowercased()
         let domain = ".\(host)"
         var pairs: [(String, String)] = [
             ("ipb_member_id", credentials.memberID),
             ("ipb_pass_hash", credentials.passHash)
         ]
-        if let igneous = credentials.igneous?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if host == "exhentai.org" || host.hasSuffix(".exhentai.org"),
+           let igneous = credentials.igneous?.trimmingCharacters(in: .whitespacesAndNewlines),
            !igneous.isEmpty,
            igneous.lowercased() != "mystery" {
             pairs.append(("igneous", igneous))
@@ -740,6 +935,8 @@ private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var onNavigationStateChanged: @MainActor (_ host: String?, _ isLoading: Bool, _ errorMessage: String?) -> Void
         var lastReloadToken: Int = 0
+        var initialLoadTask: Task<Void, Never>?
+        var isDismantled: Bool = false
 
         init(onNavigationStateChanged: @escaping @MainActor (_ host: String?, _ isLoading: Bool, _ errorMessage: String?) -> Void) {
             self.onNavigationStateChanged = onNavigationStateChanged
@@ -749,28 +946,45 @@ private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url else {
+            guard !isDismantled, let url = navigationAction.request.url else {
                 return .cancel
             }
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "about" {
+            if scheme == "about" || (!isMainFrame && scheme == "blob") {
                 return .allow
             }
             guard scheme == "https", let host = url.host?.lowercased() else {
                 return .cancel
             }
-            let allowed = host == "e-hentai.org"
-                || host.hasSuffix(".e-hentai.org")
-                || host == "exhentai.org"
-                || host.hasSuffix(".exhentai.org")
-            return allowed ? .allow : .cancel
+            let officialRoots = ["e-hentai.org", "exhentai.org"]
+            if officialRoots.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+                return .allow
+            }
+            guard !isMainFrame else {
+                return .cancel
+            }
+            let verificationSubframeRoots = [
+                "cloudflare.com",
+                "cloudflareinsights.com",
+                "hcaptcha.com",
+                "recaptcha.net",
+                "google.com",
+                "gstatic.com"
+            ]
+            let isVerificationSubframe = verificationSubframeRoots.contains { root in
+                host == root || host.hasSuffix(".\(root)")
+            }
+            return isVerificationSubframe ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard !isDismantled else { return }
             onNavigationStateChanged(webView.url?.host, true, nil)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !isDismantled else { return }
             onNavigationStateChanged(webView.url?.host, false, nil)
         }
 
@@ -787,6 +1001,7 @@ private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
         }
 
         private func handleError(_ error: any Error, host: String?) {
+            guard !isDismantled else { return }
             let nsError = error as NSError
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 onNavigationStateChanged(host, false, nil)
@@ -796,3 +1011,33 @@ private struct EphemeralSiteSettingsWebView: UIViewRepresentable {
         }
     }
 }
+
+#if os(iOS)
+extension EphemeralSiteSettingsWebView: UIViewRepresentable {
+    func makeUIView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        dismantleWebView(webView, coordinator: coordinator)
+    }
+}
+#elseif os(macOS)
+extension EphemeralSiteSettingsWebView: NSViewRepresentable {
+    func makeNSView(context: Context) -> WKWebView {
+        makeWebView(coordinator: context.coordinator)
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        updateWebView(webView, coordinator: context.coordinator)
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        dismantleWebView(webView, coordinator: coordinator)
+    }
+}
+#endif

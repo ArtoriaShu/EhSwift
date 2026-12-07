@@ -36,8 +36,27 @@ public struct HistoryView: View {
             } else {
                 List {
                     ForEach(store.history) { entry in
+                        let isSelected = isSplitMode && store.selectedGallery?.id == entry.gallery.id
                         historyRow(entry)
+                            .padding(.vertical, 4)
+                            .listRowBackground(isSelected ? Color.accentColor.opacity(0.12) : nil)
                             .swipeActions {
+                                Button(role: .destructive) {
+                                    Task { await store.removeHistory(galleryID: entry.gallery.id) }
+                                } label: {
+                                    Label(l10n.delete, systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    store.openReader(for: entry.gallery, startPage: entry.progress.currentPageIndex)
+                                } label: {
+                                    Label(
+                                        l10n.resumePage(entry.progress.currentPageIndex + 1),
+                                        systemImage: "play.circle"
+                                    )
+                                }
+                                Divider()
                                 Button(role: .destructive) {
                                     Task { await store.removeHistory(galleryID: entry.gallery.id) }
                                 } label: {
@@ -46,18 +65,21 @@ public struct HistoryView: View {
                             }
                     }
                 }
-                .listStyle(.insetGrouped)
+                .comicInsetGroupedListStyle()
             }
         }
         .navigationTitle(l10n.tabTitle(.history))
         .toolbar {
             if !store.history.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .comicTopBarTrailing) {
                     Button(l10n.clear, role: .destructive) {
                         showClearConfirm = true
                     }
                 }
             }
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { showClearConfirm = false }
         }
         .confirmationDialog(
             l10n.t(en: "Clear Reading History", zhHans: "清空阅读历史", zhHant: "清空閱讀歷史", ja: "閲覧履歴を消去"),
@@ -122,6 +144,13 @@ public struct HistoryView: View {
             }
         }
 
+        let resumeLabel = l10n.t(
+            en: "Resume reading \(entry.gallery.title) at page \(entry.progress.currentPageIndex + 1)",
+            zhHans: "继续阅读 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 页",
+            zhHant: "繼續閱讀 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 頁",
+            ja: "\(entry.gallery.title) の \(entry.progress.currentPageIndex + 1) ページから再開"
+        )
+
         let resumeButton = Button {
             store.openReader(for: entry.gallery, startPage: entry.progress.currentPageIndex)
         } label: {
@@ -131,21 +160,20 @@ public struct HistoryView: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.tint)
-        .accessibilityLabel(
-            l10n.t(
-                en: "Resume reading \(entry.gallery.title) at page \(entry.progress.currentPageIndex + 1)",
-                zhHans: "继续阅读 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 页",
-                zhHant: "繼續閱讀 \(entry.gallery.title) 第 \(entry.progress.currentPageIndex + 1) 頁",
-                ja: "\(entry.gallery.title) の \(entry.progress.currentPageIndex + 1) ページから再開"
-            )
-        )
+        .accessibilityLabel(resumeLabel)
+        #if os(macOS)
+        .help(resumeLabel)
+        #endif
 
         HStack(spacing: 8) {
             if isSplitMode {
                 Button {
+                    ComicHaptics.selection()
                     store.selectedGallery = entry.gallery
                 } label: {
                     infoContent
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             } else {

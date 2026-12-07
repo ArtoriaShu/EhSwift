@@ -97,7 +97,7 @@ public struct GalleryCardContent: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                                .background(Color.comicTertiarySystemFill, in: Capsule())
                                 .lineLimit(1)
                         }
                     }
@@ -126,7 +126,7 @@ public struct GalleryCardContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(gallery.title), \(gallery.category.displayName), \(gallery.pageCount) pages, rated \(String(format: "%.1f", gallery.rating))")
     }

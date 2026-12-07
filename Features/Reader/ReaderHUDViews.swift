@@ -1,6 +1,65 @@
 import ComicCore
 import SwiftUI
 
+// MARK: - Reader Slot Model (Single Page & Dual-Page Spreads)
+
+public struct ReaderPageSlot: Hashable, Sendable {
+    public let primaryPageIndex: Int
+    public let secondaryPageIndex: Int?
+
+    public var pageIndices: [Int] {
+        if let secondaryPageIndex {
+            return [primaryPageIndex, secondaryPageIndex]
+        }
+        return [primaryPageIndex]
+    }
+
+    public var displayRangeLabel: String {
+        if let secondaryPageIndex {
+            return "\(primaryPageIndex + 1)–\(secondaryPageIndex + 1)"
+        }
+        return "\(primaryPageIndex + 1)"
+    }
+}
+
+public enum ReaderSlotBuilder {
+    public static func buildSlots(
+        pageCount: Int,
+        direction: ReadingDirection,
+        firstPageAlone: Bool
+    ) -> [ReaderPageSlot] {
+        guard pageCount > 0 else { return [] }
+        guard direction.isDualPage else {
+            return (0..<pageCount).map { ReaderPageSlot(primaryPageIndex: $0, secondaryPageIndex: nil) }
+        }
+
+        var slots: [ReaderPageSlot] = []
+        var cursor = 0
+        if firstPageAlone {
+            slots.append(ReaderPageSlot(primaryPageIndex: 0, secondaryPageIndex: nil))
+            cursor = 1
+        }
+        while cursor < pageCount {
+            let next = cursor + 1
+            if next < pageCount {
+                slots.append(ReaderPageSlot(primaryPageIndex: cursor, secondaryPageIndex: next))
+                cursor += 2
+            } else {
+                slots.append(ReaderPageSlot(primaryPageIndex: cursor, secondaryPageIndex: nil))
+                cursor += 1
+            }
+        }
+        return slots
+    }
+
+    public static func slotIndex(containing pageIndex: Int, in slots: [ReaderPageSlot]) -> Int {
+        if let match = slots.firstIndex(where: { $0.primaryPageIndex == pageIndex || $0.secondaryPageIndex == pageIndex }) {
+            return match
+        }
+        return 0
+    }
+}
+
 // MARK: - Top Hideable Liquid Glass Bar + Quick Reader Settings Popover
 
 struct ReaderTopGlassBar: View {
@@ -34,22 +93,24 @@ struct ReaderTopGlassBar: View {
                     Text(gallery.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(
-                        l10n.t(
-                            en: "Page \(currentPageIndex + 1) / \(gallery.pageCount) · \(l10n.readingDirectionTitle(effectiveDirection))",
-                            zhHans: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 页 · \(l10n.readingDirectionTitle(effectiveDirection))",
-                            zhHant: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 頁 · \(l10n.readingDirectionTitle(effectiveDirection))",
-                            ja: "\(currentPageIndex + 1) / \(gallery.pageCount) ページ · \(l10n.readingDirectionTitle(effectiveDirection))"
+                    if gallery.pageCount > 0 {
+                        Text(
+                            l10n.t(
+                                en: "Page \(currentPageIndex + 1) / \(gallery.pageCount) · \(l10n.readingDirectionTitle(effectiveDirection))",
+                                zhHans: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 页 · \(l10n.readingDirectionTitle(effectiveDirection))",
+                                zhHant: "第 \(currentPageIndex + 1) / \(gallery.pageCount) 頁 · \(l10n.readingDirectionTitle(effectiveDirection))",
+                                ja: "\(currentPageIndex + 1) / \(gallery.pageCount) ページ · \(l10n.readingDirectionTitle(effectiveDirection))"
+                            )
                         )
-                    )
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 4)
 
-                if isOfflineLocal {
+                if gallery.pageCount > 0 && isOfflineLocal {
                     Label(
                         l10n.t(en: "Offline", zhHans: "离线", zhHant: "離線", ja: "オフライン"),
                         systemImage: "checkmark.icloud.fill"
@@ -75,6 +136,7 @@ struct ReaderTopGlassBar: View {
                         .frame(width: 36, height: 36)
                 }
                 .buttonStyle(.plain)
+                .disabled(gallery.pageCount == 0)
                 .accessibilityLabel(
                     isAutoReading
                         ? l10n.t(en: "Pause auto-read", zhHans: "暂停自动翻页", zhHant: "暫停自動翻頁", ja: "自動ページ送りを一時停止")
@@ -94,6 +156,7 @@ struct ReaderTopGlassBar: View {
                 .popover(isPresented: $showQuickSettings, arrowEdge: .top) {
                     ReaderQuickSettingsPopover(
                         store: store,
+                        hasPages: gallery.pageCount > 0,
                         isAutoReading: isAutoReading,
                         onToggleAutoRead: {
                             onToggleAutoRead()
@@ -107,7 +170,9 @@ struct ReaderTopGlassBar: View {
                             onReloadCurrentPage()
                         }
                     )
+                    #if os(iOS)
                     .presentationCompactAdaptation(.popover)
+                    #endif
                 }
             }
             .padding(.horizontal, 3)
@@ -121,15 +186,32 @@ struct ReaderTopGlassBar: View {
 
 struct ReaderQuickSettingsPopover: View {
     @Bindable var store: AppStore
+    let hasPages: Bool
     let isAutoReading: Bool
     let onToggleAutoRead: () -> Void
     let onShareCurrentPage: () -> Void
     let onReloadCurrentPage: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
+
     private var l10n: L10n { store.l10n }
 
+    private var displaySectionTitle: String {
+        #if os(iOS)
+        l10n.t(en: "Display & Brightness", zhHans: "显示与亮度", zhHant: "顯示與亮度", ja: "表示と明るさ")
+        #elseif os(macOS)
+        l10n.t(en: "Display", zhHans: "显示", zhHant: "顯示", ja: "表示")
+        #endif
+    }
+
     var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Reader Settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"),
+            minWidth: 420,
+            idealWidth: 480,
+            minHeight: 480,
+            idealHeight: 600
+        ) {
             Form {
                 Section(l10n.t(en: "Reading Direction", zhHans: "阅读方向", zhHant: "閱讀方向", ja: "閲覧方向")) {
                     Picker(l10n.t(en: "Direction", zhHans: "方向", zhHant: "方向", ja: "方向"), selection: Binding(
@@ -285,8 +367,10 @@ struct ReaderQuickSettingsPopover: View {
                         )
                     }
                 }
+                .disabled(!hasPages)
 
-                Section(l10n.t(en: "Display & Brightness", zhHans: "显示与亮度", zhHant: "顯示與亮度", ja: "表示と明るさ")) {
+                Section(displaySectionTitle) {
+                    #if os(iOS)
                     Toggle(
                         l10n.t(en: "Custom Brightness", zhHans: "独立阅读亮度", zhHant: "獨立閱讀亮度", ja: "リーダー専用明るさ"),
                         isOn: Binding(
@@ -337,6 +421,8 @@ struct ReaderQuickSettingsPopover: View {
                         )
                     )
 
+                    #endif
+
                     Toggle(
                         l10n.t(en: "Show Status HUD", zhHans: "显示状态角标", zhHant: "顯示狀態角標", ja: "状態HUDを表示"),
                         isOn: Binding(
@@ -378,6 +464,7 @@ struct ReaderQuickSettingsPopover: View {
                             systemImage: "arrow.triangle.2.circlepath"
                         )
                     }
+                    .disabled(!hasPages)
 
                     Button {
                         ComicHaptics.selection()
@@ -393,12 +480,23 @@ struct ReaderQuickSettingsPopover: View {
                             systemImage: "square.and.arrow.up"
                         )
                     }
+                    .disabled(!hasPages)
                 }
             }
-            .navigationTitle(l10n.t(en: "Reader Settings", zhHans: "阅读器设置", zhHant: "閱讀器設定", ja: "リーダー設定"))
-            .navigationBarTitleDisplayMode(.inline)
+            .comicGroupedFormStyle()
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
         }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { dismiss() }
+        }
+        #if os(iOS)
         .frame(minWidth: 320, idealWidth: 340, minHeight: 480)
+        #endif
     }
 }
 
@@ -450,7 +548,8 @@ struct ReaderBottomGlassBar: View {
     let showStatusHUD: Bool
     let isOfflineLocal: Bool
     let l10n: L10n
-    @Binding var currentPageIndex: Int
+    let currentPageIndex: Int
+    let onJumpToPage: (Int) -> Void
 
     private var isRTL: Bool {
         direction.isRTL
@@ -463,7 +562,8 @@ struct ReaderBottomGlassBar: View {
                 isRTL: isRTL,
                 previewThumbnails: previewThumbnails,
                 l10n: l10n,
-                currentPageIndex: $currentPageIndex
+                currentPageIndex: currentPageIndex,
+                onJumpToPage: onJumpToPage
             )
 
             HStack(spacing: 8) {
@@ -478,9 +578,10 @@ struct ReaderBottomGlassBar: View {
                 .accessibilityLabel(isRTL ? "Next page" : "Previous page")
 
                 ReaderRTLPageScrubber(
-                    currentPageIndex: $currentPageIndex,
+                    currentPageIndex: currentPageIndex,
                     pageCount: gallery.pageCount,
-                    isRTL: isRTL
+                    isRTL: isRTL,
+                    onJumpToPage: onJumpToPage
                 )
 
                 Button {
@@ -493,6 +594,7 @@ struct ReaderBottomGlassBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isRTL ? "Previous page" : "Next page")
             }
+            .disabled(gallery.pageCount < 2)
 
             if showStatusHUD {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -557,7 +659,7 @@ struct ReaderBottomGlassBar: View {
             target = max(0, min(currentPageIndex + delta, max(0, gallery.pageCount - 1)))
         }
         if target != currentPageIndex {
-            currentPageIndex = target
+            onJumpToPage(target)
             ComicHaptics.selection()
         }
     }
@@ -609,7 +711,8 @@ private struct ReaderThumbnailJumpStrip: View {
     let isRTL: Bool
     let previewThumbnails: [Int: GalleryPreviewThumbnail]
     let l10n: L10n
-    @Binding var currentPageIndex: Int
+    let currentPageIndex: Int
+    let onJumpToPage: (Int) -> Void
 
     private var orderedPages: [Int] {
         let range = Array(0..<max(0, gallery.pageCount))
@@ -623,10 +726,8 @@ private struct ReaderThumbnailJumpStrip: View {
                     ForEach(orderedPages, id: \.self) { idx in
                         let isSelected = (idx == currentPageIndex)
                         Button {
-                            if currentPageIndex != idx {
-                                currentPageIndex = idx
-                                ComicHaptics.selection()
-                            }
+                            onJumpToPage(idx)
+                            ComicHaptics.selection()
                         } label: {
                             VStack(spacing: 4) {
                                 EHPreviewThumbnailView(
@@ -676,13 +777,14 @@ private struct ReaderThumbnailJumpStrip: View {
 // MARK: - RTL-Aware Scrubber with Haptic Page Ticks & VoiceOver Adjustable Support
 
 private struct ReaderRTLPageScrubber: View {
-    @Binding var currentPageIndex: Int
+    let currentPageIndex: Int
     let pageCount: Int
     let isRTL: Bool
+    let onJumpToPage: (Int) -> Void
 
     private var progress: Double {
         guard pageCount > 1 else { return 0 }
-        return Double(currentPageIndex) / Double(pageCount - 1)
+        return Double(min(max(0, currentPageIndex), pageCount - 1)) / Double(pageCount - 1)
     }
 
     var body: some View {
@@ -720,13 +822,10 @@ private struct ReaderRTLPageScrubber: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard pageCount > 1 else { return }
                         let rawFrac = max(0.0, min(1.0, Double(value.location.x / width)))
                         let logicalFrac = isRTL ? (1.0 - rawFrac) : rawFrac
-                        let targetPage = Int((logicalFrac * Double(max(1, pageCount - 1))).rounded())
-                        if targetPage != currentPageIndex {
-                            currentPageIndex = targetPage
-                            ComicHaptics.selection()
-                        }
+                        selectPage(Int((logicalFrac * Double(pageCount - 1)).rounded()))
                     }
             )
         }
@@ -735,20 +834,22 @@ private struct ReaderRTLPageScrubber: View {
         .accessibilityLabel("Page scrubber")
         .accessibilityValue("Page \(currentPageIndex + 1) of \(pageCount)\(isRTL ? ", Right-to-Left" : "")")
         .accessibilityAdjustableAction { direction in
+            guard pageCount > 1 else { return }
             switch direction {
             case .increment:
-                if currentPageIndex + 1 < pageCount {
-                    currentPageIndex += 1
-                    ComicHaptics.selection()
-                }
+                selectPage(currentPageIndex + 1)
             case .decrement:
-                if currentPageIndex > 0 {
-                    currentPageIndex -= 1
-                    ComicHaptics.selection()
-                }
+                selectPage(currentPageIndex - 1)
             @unknown default:
                 break
             }
         }
+        .disabled(pageCount < 2)
+    }
+
+    private func selectPage(_ target: Int) {
+        guard (0..<pageCount).contains(target), target != currentPageIndex else { return }
+        onJumpToPage(target)
+        ComicHaptics.selection()
     }
 }

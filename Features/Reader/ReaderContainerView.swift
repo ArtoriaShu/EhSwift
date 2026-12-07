@@ -1,30 +1,27 @@
 import ComicCore
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 
 private struct ReaderShareFileItem: Identifiable {
     let id = UUID()
     let url: URL
 }
 
-private struct ReaderActivityShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 public struct ReaderContainerView: View {
     @Bindable var store: AppStore
     let request: ReaderSessionRequest
 
+    #if os(iOS)
     @Environment(\.dismiss) private var dismiss
+    #elseif os(macOS)
+    @Environment(\.dismissWindow) private var dismissWindow
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var sessionWipeEpoch: UInt64
     @State private var currentPageIndex: Int
     @State private var effectiveReadingDirection: ReadingDirection
     @State private var isHUDVisible: Bool = true
@@ -33,15 +30,23 @@ public struct ReaderContainerView: View {
     @State private var resetZoomToken: Int = 0
     @State private var reloadPageToken: Int = 0
     @State private var autoReadStepToken: Int = 0
+    @State private var hudJumpToken: Int = 0
     @State private var isAutoReading: Bool = false
     @State private var showQuickSettings: Bool = false
+    #if os(iOS)
     @State private var originalScreenBrightness: CGFloat? = nil
+    #elseif os(macOS)
+    @State private var macPageLoader = MacReaderPageLoader()
+    #endif
+    @State private var persistProgressTask: Task<Void, Never>?
     @State private var sharePageItem: ReaderShareFileItem? = nil
+    @State private var sharePageTask: Task<Void, Never>?
     @State private var fallbackPreviewThumbnails: [Int: GalleryPreviewThumbnail] = [:]
 
     public init(store: AppStore, request: ReaderSessionRequest) {
         self.store = store
         self.request = request
+        _sessionWipeEpoch = State(initialValue: store.libraryWipeEpoch)
         _currentPageIndex = State(initialValue: request.startPageIndex)
         _effectiveReadingDirection = State(initialValue: store.settings.defaultReadingDirection)
     }
@@ -53,68 +58,107 @@ public struct ReaderContainerView: View {
         return fallbackPreviewThumbnails
     }
 
+    #if os(iOS)
     private var activeWindowScreen: UIScreen? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first(where: { $0.activationState == .foregroundActive })?.screen
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.screen
     }
+    #endif
+
+    private var readerService: any ComicServiceProtocol {
+        store.activeService
+    }
+
+    private var fetchReaderPage: @Sendable (Int, Bool, Bool) async throws -> ComicPageAsset {
+        { [store, gallery = request.gallery] pageIndex, reloadAlternate, preferOriginal in
+            try await store.fetchPageAssetWithOptions(
+                gallery: gallery,
+                pageIndex: pageIndex,
+                reloadWithAlternateNode: reloadAlternate,
+                preferOriginal: preferOriginal
+            )
+        }
+    }
 
     private var autoReadTaskKey: String {
         "\(isAutoReading)-\(Int(store.settings.autoReadIntervalSeconds.rounded()))"
     }
 
+    private var readerCanvas: some View {
+        #if os(macOS)
+        MacComicReaderView(
+            source: macPageSource,
+            loader: macPageLoader,
+            readingDirection: store.settings.defaultReadingDirection,
+            separateLandscapeDirection: store.settings.readerSeparateLandscapeDirection,
+            landscapeDirection: store.settings.readerLandscapeDirection,
+            firstPageAloneInSpread: store.settings.firstPageAloneInSpread,
+            readerBackdrop: store.settings.readerBackdrop,
+            preloadAheadCount: store.settings.preloadAheadCount,
+            tapZonePreset: store.settings.readerTapZonePreset,
+            pageFitMode: store.settings.readerPageFitMode,
+            webtoonPageSpacing: store.settings.readerWebtoonPageSpacing,
+            currentPageIndex: $currentPageIndex,
+            isHUDVisible: $isHUDVisible,
+            activeZoomScale: $activeZoomScale,
+            isCurrentPageOffline: $isCurrentPageOffline,
+            effectiveReadingDirection: $effectiveReadingDirection,
+            sessionRevision: store.sessionRevision,
+            jumpCommandID: hudJumpToken,
+            isInputSuspended: showQuickSettings || sharePageItem != nil || shouldProtectReaderContent,
+            resetZoomToken: resetZoomToken,
+            reloadPageToken: reloadPageToken,
+            autoReadStepToken: autoReadStepToken,
+            onUserDidDrag: stopAutoRead,
+            onAutoReadReachedEnd: stopAutoRead,
+            onDismiss: closeReader
+        )
+        #else
+        CompositionalReaderRepresentable(
+            gallery: request.gallery,
+            readingDirection: store.settings.defaultReadingDirection,
+            separateLandscapeDirection: store.settings.readerSeparateLandscapeDirection,
+            landscapeDirection: store.settings.readerLandscapeDirection,
+            firstPageAloneInSpread: store.settings.firstPageAloneInSpread,
+            readerBackdrop: store.settings.readerBackdrop,
+            preloadAheadCount: store.settings.preloadAheadCount,
+            tapZonePreset: store.settings.readerTapZonePreset,
+            pageFitMode: store.settings.readerPageFitMode,
+            webtoonPageSpacing: store.settings.readerWebtoonPageSpacing,
+            preferOriginalImage: store.settings.readerPreferOriginalImage,
+            pageCache: store.pageCache,
+            downloadEngine: store.downloadEngine,
+            service: readerService,
+            fetchPageWithOptions: fetchReaderPage,
+            currentPageIndex: $currentPageIndex,
+            isHUDVisible: $isHUDVisible,
+            activeZoomScale: $activeZoomScale,
+            isCurrentPageOffline: $isCurrentPageOffline,
+            effectiveReadingDirection: $effectiveReadingDirection,
+            jumpCommandToken: hudJumpToken,
+            resetZoomToken: resetZoomToken,
+            reloadPageToken: reloadPageToken,
+            autoReadStepToken: autoReadStepToken,
+            onUserDidDrag: stopAutoRead,
+            onAutoReadReachedEnd: stopAutoRead,
+            onDismiss: closeReader
+        )
+        #endif
+    }
+
     public var body: some View {
         ZStack {
-            CompositionalReaderRepresentable(
-                gallery: request.gallery,
-                readingDirection: store.settings.defaultReadingDirection,
-                separateLandscapeDirection: store.settings.readerSeparateLandscapeDirection,
-                landscapeDirection: store.settings.readerLandscapeDirection,
-                firstPageAloneInSpread: store.settings.firstPageAloneInSpread,
-                readerBackdrop: store.settings.readerBackdrop,
-                preloadAheadCount: store.settings.preloadAheadCount,
-                tapZonePreset: store.settings.readerTapZonePreset,
-                pageFitMode: store.settings.readerPageFitMode,
-                webtoonPageSpacing: store.settings.readerWebtoonPageSpacing,
-                preferOriginalImage: store.settings.readerPreferOriginalImage,
-                pageCache: store.pageCache,
-                downloadEngine: store.downloadEngine,
-                service: request.gallery.token.hasPrefix("mocktok") ? store.mockService : store.activeService,
-                fetchPageWithOptions: { [store, gallery = request.gallery] pageIndex, reloadAlternate, preferOriginal in
-                    try await store.fetchPageAssetWithOptions(
-                        gallery: gallery,
-                        pageIndex: pageIndex,
-                        reloadWithAlternateNode: reloadAlternate,
-                        preferOriginal: preferOriginal
-                    )
-                },
-                currentPageIndex: $currentPageIndex,
-                isHUDVisible: $isHUDVisible,
-                activeZoomScale: $activeZoomScale,
-                isCurrentPageOffline: $isCurrentPageOffline,
-                effectiveReadingDirection: $effectiveReadingDirection,
-                resetZoomToken: resetZoomToken,
-                reloadPageToken: reloadPageToken,
-                autoReadStepToken: autoReadStepToken,
-                onUserDidDrag: {
-                    if isAutoReading {
-                        isAutoReading = false
-                    }
-                },
-                onAutoReadReachedEnd: {
-                    if isAutoReading {
-                        isAutoReading = false
-                    }
-                },
-                onDismiss: {
-                    isAutoReading = false
-                    dismiss()
-                }
-            )
-            .ignoresSafeArea()
-            .blur(radius: shouldProtectReaderContent ? 28 : 0)
-            .allowsHitTesting(!shouldProtectReaderContent)
+            readerCanvas
+                .ignoresSafeArea()
+                .allowsHitTesting(!shouldProtectReaderContent)
+                .accessibilityHidden(shouldProtectReaderContent)
+                #if os(macOS)
+                .disabled(shouldProtectReaderContent)
+                #else
+                .blur(radius: shouldProtectReaderContent ? 28 : 0)
+                #endif
 
             VStack(spacing: 10) {
                 if isHUDVisible {
@@ -129,16 +173,11 @@ public struct ReaderContainerView: View {
                         onToggleAutoRead: {
                             toggleAutoRead()
                         },
-                        onShareCurrentPage: {
-                            Task { await shareCurrentPage() }
-                        },
+                        onShareCurrentPage: startShare,
                         onReloadCurrentPage: {
                             reloadPageToken &+= 1
                         },
-                        onClose: {
-                            isAutoReading = false
-                            dismiss()
-                        }
+                        onClose: closeReader
                     )
                     .transition(ComicMotion.chromeTransition(edge: .top, reduceMotion: reduceMotion))
                 }
@@ -152,7 +191,7 @@ public struct ReaderContainerView: View {
                     .transition(.opacity)
                 }
 
-                if isHUDVisible {
+                if isHUDVisible && request.gallery.pageCount > 0 {
                     ReaderBottomGlassBar(
                         gallery: request.gallery,
                         direction: effectiveReadingDirection,
@@ -161,10 +200,11 @@ public struct ReaderContainerView: View {
                         showStatusHUD: store.settings.showReaderHUDStatus,
                         isOfflineLocal: isCurrentPageOffline,
                         l10n: store.l10n,
-                        currentPageIndex: $currentPageIndex
+                        currentPageIndex: currentPageIndex,
+                        onJumpToPage: jumpToPage
                     )
                     .transition(ComicMotion.chromeTransition(edge: .bottom, reduceMotion: reduceMotion))
-                } else if store.settings.showReaderHUDStatus {
+                } else if store.settings.showReaderHUDStatus && request.gallery.pageCount > 0 {
                     HStack {
                         Spacer()
                         ReaderCompactStatusHUD(
@@ -181,12 +221,18 @@ public struct ReaderContainerView: View {
             .padding(.vertical, 10)
             .animation(ComicMotion.toolbar(reduceMotion: reduceMotion), value: isHUDVisible)
             .animation(ComicMotion.feedback(reduceMotion: reduceMotion), value: activeZoomScale > 1.02)
-            .blur(radius: shouldProtectReaderContent ? 24 : 0)
             .allowsHitTesting(!shouldProtectReaderContent)
+            .accessibilityHidden(shouldProtectReaderContent)
+            .disabled(shouldProtectReaderContent)
 
+            #if os(iOS)
+            .blur(radius: shouldProtectReaderContent ? 24 : 0)
+            #endif
+
+            #if os(iOS)
             if shouldShowPrivacyBlur && !store.isAppLocked {
                 ZStack {
-                    Color(uiColor: .systemBackground).opacity(0.92).ignoresSafeArea()
+                    Color.comicSystemBackground.opacity(0.92).ignoresSafeArea()
                     VStack(spacing: 12) {
                         Image(systemName: "eye.slash.fill")
                             .font(.largeTitle)
@@ -208,10 +254,25 @@ public struct ReaderContainerView: View {
             if store.isAppLocked {
                 PrivacyAppLockOverlayView(store: store)
             }
+            #endif
         }
-        .statusBarHidden(!isHUDVisible && !shouldProtectReaderContent)
-        .sheet(item: $sharePageItem) { item in
-            ReaderActivityShareSheet(activityItems: [item.url])
+        #if os(macOS)
+        .navigationTitle(windowTitle)
+        #endif
+        .comicStatusBarHidden(!isHUDVisible && !shouldProtectReaderContent)
+        .sheet(item: Binding(
+            get: { shouldProtectReaderContent ? nil : sharePageItem },
+            set: { sharePageItem = $0 }
+        )) { item in
+            ComicShareSheet(activityItems: [item.url])
+                .onDisappear {
+                    let parent = item.url.deletingLastPathComponent()
+                    if parent.lastPathComponent.hasPrefix("EhSwiftPageExport-") {
+                        try? FileManager.default.removeItem(at: parent)
+                    } else {
+                        try? FileManager.default.removeItem(at: item.url)
+                    }
+                }
         }
         .task(id: autoReadTaskKey) {
             guard isAutoReading else { return }
@@ -223,19 +284,24 @@ public struct ReaderContainerView: View {
                     isAutoReading = false
                     break
                 }
+                #if os(iOS)
                 if currentPageIndex + 1 >= request.gallery.pageCount {
                     isAutoReading = false
                     break
                 }
+                #endif
                 autoReadStepToken &+= 1
             }
         }
-        .task(id: request.gallery.id) {
+        .task(id: store.sessionRevision) {
+            guard request.gallery.pageCount > 0 else { return }
+            let revision = store.sessionRevision
+            fallbackPreviewThumbnails = [:]
             if case .loaded(let detail) = store.detailByID[request.gallery.id], !detail.previewThumbnails.isEmpty {
                 return
             }
             let fetched = await store.loadPreviewThumbnails(for: request.gallery, previewPage: 0)
-            if !fetched.isEmpty {
+            if !Task.isCancelled, store.sessionRevision == revision, store.libraryWipeEpoch == sessionWipeEpoch {
                 fallbackPreviewThumbnails = fetched
             }
         }
@@ -243,20 +309,42 @@ public struct ReaderContainerView: View {
             if newPhase != .active {
                 isAutoReading = false
             }
+            #if os(iOS)
             if newPhase == .background && store.settings.appLockEnabled {
-                store.isAppLocked = true
+                store.lockAppNow()
             }
+            #endif
+        }
+        .onChange(of: shouldProtectReaderContent, initial: true) { _, isProtected in
+            if isProtected { clearSensitivePresentation() }
+        }
+        .onChange(of: store.isAppLocked) { _, isLocked in
+            if isLocked { clearSensitivePresentation() }
+        }
+        .onChange(of: store.lockEpoch) { _, _ in clearSensitivePresentation() }
+        .onChange(of: store.libraryWipeEpoch) { _, newEpoch in
+            if newEpoch != sessionWipeEpoch { closeReader() }
+        }
+        .onChange(of: store.sessionRevision) { _, _ in
+            cancelShare()
+            sharePageItem = nil
+        }
+        .onChange(of: store.pendingReaderJump, initial: true) { _, command in
+            guard command?.galleryID == request.gallery.id,
+                  let page = store.consumePendingReaderJump(for: request.gallery.id) else { return }
+            jumpToPage(page)
         }
         .onAppear {
+            #if os(iOS)
             UIApplication.shared.isIdleTimerDisabled = store.settings.keepScreenAwake
             if originalScreenBrightness == nil, let screen = activeWindowScreen {
                 originalScreenBrightness = screen.brightness
             }
             applyReaderBrightnessIfNeeded()
-            Task {
-                await store.updateReadingProgress(gallery: request.gallery, pageIndex: currentPageIndex)
-            }
+            #endif
+            persistProgress(currentPageIndex, onlyIfMissing: !request.isExplicitStartPage)
         }
+        #if os(iOS)
         .onChange(of: store.settings.keepScreenAwake) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
@@ -266,15 +354,19 @@ public struct ReaderContainerView: View {
         .onChange(of: store.settings.readerCustomBrightness) { _, _ in
             applyReaderBrightnessIfNeeded()
         }
+        #endif
         .onChange(of: currentPageIndex) { _, newPage in
-            Task {
-                await store.updateReadingProgress(gallery: request.gallery, pageIndex: newPage)
-            }
+            persistProgress(newPage, debounced: effectiveReadingDirection.isVertical)
         }
         .onDisappear {
-            isAutoReading = false
+            persistProgressTask?.cancel()
+            persistProgressTask = nil
+            persistProgress(currentPageIndex, onlyIfMissing: false, debounced: false)
+            clearSensitivePresentation()
+            #if os(iOS)
             UIApplication.shared.isIdleTimerDisabled = false
             restoreOriginalBrightness()
+            #endif
             let galleryID = request.gallery.id
             let pageCache = store.pageCache
             Task {
@@ -284,12 +376,111 @@ public struct ReaderContainerView: View {
         }
     }
 
+    private func closeReader() {
+        clearSensitivePresentation()
+        #if os(iOS)
+        dismiss()
+        #elseif os(macOS)
+        dismissWindow(id: "reader", value: ReaderWindowDescriptor(gallery: request.gallery))
+        #endif
+    }
+
+    private func stopAutoRead() {
+        if isAutoReading { isAutoReading = false }
+    }
+
+    private func cancelShare() {
+        sharePageTask?.cancel()
+        sharePageTask = nil
+    }
+
+    private func clearSensitivePresentation() {
+        showQuickSettings = false
+        sharePageItem = nil
+        stopAutoRead()
+        cancelShare()
+    }
+
+    private func jumpToPage(_ page: Int) {
+        guard request.gallery.pageCount > 0, store.libraryWipeEpoch == sessionWipeEpoch else { return }
+        let target = min(max(0, page), request.gallery.pageCount - 1)
+        if target == currentPageIndex {
+            persistProgress(target)
+        } else {
+            currentPageIndex = target
+        }
+        hudJumpToken &+= 1
+    }
+
+    private func persistProgress(_ page: Int, onlyIfMissing: Bool = false, debounced: Bool = false) {
+        guard request.gallery.pageCount > 0 else { return }
+        let wipeEpoch = sessionWipeEpoch
+        persistProgressTask?.cancel()
+        let task = Task {
+            if debounced {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled else { return }
+            }
+            guard currentPageIndex == page, store.libraryWipeEpoch == wipeEpoch else { return }
+            let hasHistoryEntry = store.history.contains { $0.gallery.id == request.gallery.id }
+            if let savedPage = store.readingProgress[request.gallery.id]?.currentPageIndex {
+                if onlyIfMissing {
+                    guard !hasHistoryEntry else { return }
+                    await store.updateReadingProgress(gallery: request.gallery, pageIndex: savedPage, wipeEpoch: wipeEpoch)
+                    return
+                }
+                if savedPage == page && hasHistoryEntry { return }
+            }
+            await store.updateReadingProgress(gallery: request.gallery, pageIndex: page, wipeEpoch: wipeEpoch)
+        }
+        persistProgressTask = task
+    }
+
+    #if os(macOS)
+    private var windowTitle: String {
+        guard !shouldProtectReaderContent, request.gallery.pageCount > 0 else { return "EhSwift" }
+        return "\(request.gallery.title) — \(currentPageIndex + 1)/\(request.gallery.pageCount)"
+    }
+
+    private var macPageSource: MacReaderPageSource {
+        let revision = store.sessionRevision
+        let wipeEpoch = sessionWipeEpoch
+        return MacReaderPageSource(
+            gallery: request.gallery,
+            preferOriginal: store.settings.readerPreferOriginalImage,
+            sessionRevision: revision,
+            pageCache: store.pageCache,
+            downloadEngine: store.downloadEngine,
+            service: readerService,
+            fetchPageWithOptions: fetchReaderPage,
+            isSessionCurrent: { [store] in
+                store.sessionRevision == revision && store.libraryWipeEpoch == wipeEpoch
+            }
+        )
+    }
+    #endif
+
+    private var isAtAutoReadEnd: Bool {
+        #if os(macOS)
+        if effectiveReadingDirection.isDualPage {
+            let slots = ReaderSlotBuilder.buildSlots(
+                pageCount: request.gallery.pageCount,
+                direction: effectiveReadingDirection,
+                firstPageAlone: store.settings.firstPageAloneInSpread
+            )
+            return (slots.last?.primaryPageIndex ?? 0) <= currentPageIndex
+        }
+        #endif
+        return currentPageIndex + 1 >= request.gallery.pageCount
+    }
+
     private func toggleAutoRead() {
+        guard request.gallery.pageCount > 0, !shouldProtectReaderContent else { return }
         ComicHaptics.selection()
         if isAutoReading {
             isAutoReading = false
         } else {
-            if currentPageIndex + 1 >= request.gallery.pageCount {
+            if isAtAutoReadEnd {
                 store.showToast(
                     store.l10n.t(
                         en: "Already on the last page",
@@ -304,6 +495,7 @@ public struct ReaderContainerView: View {
         }
     }
 
+    #if os(iOS)
     private func applyReaderBrightnessIfNeeded() {
         guard let screen = activeWindowScreen else { return }
         if store.settings.readerCustomBrightnessEnabled {
@@ -319,32 +511,53 @@ public struct ReaderContainerView: View {
             screen.brightness = saved
         }
     }
+    #endif
+
+    private func startShare() {
+        guard request.gallery.pageCount > 0, !shouldProtectReaderContent, sharePageItem == nil else { return }
+        cancelShare()
+        sharePageTask = Task {
+            defer {
+                if !Task.isCancelled { sharePageTask = nil }
+            }
+            await shareCurrentPage()
+        }
+    }
 
     private func shareCurrentPage() async {
         let gallery = request.gallery
+        guard gallery.pageCount > 0 else { return }
         let pageIndex = currentPageIndex
-        let preferOriginal = store.settings.readerPreferOriginalImage
-        let isMock = gallery.token.hasPrefix("mocktok") || store.settings.serviceMode == .mockSanitized
+        let lockEpoch = store.lockEpoch
+        let sessionRevision = store.sessionRevision
 
-        // First look up the exact cached variant matching the current offline / original preference
-        var resolvedImage = ReaderRenderedImageCache.shared.image(
-            galleryID: gallery.id,
-            pageIndex: pageIndex,
-            isOffline: isCurrentPageOffline,
-            preferOriginal: preferOriginal
-        ) ?? ReaderRenderedImageCache.shared.image(
-            galleryID: gallery.id,
-            pageIndex: pageIndex,
-            isOffline: true,
-            preferOriginal: false
-        )
+        func canPresentShare() -> Bool {
+            !Task.isCancelled && !store.isAppLocked && !shouldProtectReaderContent
+                && store.lockEpoch == lockEpoch && store.sessionRevision == sessionRevision
+                && store.libraryWipeEpoch == sessionWipeEpoch
+        }
+
+        guard canPresentShare() else { return }
+        #if os(iOS)
+        let preferOriginal = store.settings.readerPreferOriginalImage
+
+        let renderedCache = ReaderRenderedImageCache.shared
+        var resolvedImage = [isCurrentPageOffline, !isCurrentPageOffline].lazy.compactMap { offline in
+            renderedCache.image(
+                galleryID: gallery.id,
+                pageIndex: pageIndex,
+                isOffline: offline,
+                preferOriginal: preferOriginal
+            )
+        }.first
 
         if resolvedImage == nil {
             let offlineAsset = await store.downloadEngine.localPageAsset(galleryID: gallery.id, pageIndex: pageIndex)
+            guard canPresentShare() else { return }
             let asset: ComicPageAsset?
             if let offlineAsset {
                 asset = offlineAsset
-            } else if !isMock && preferOriginal {
+            } else if preferOriginal {
                 asset = try? await store.liveService.fetchPageAsset(
                     galleryID: gallery.id,
                     pageIndex: pageIndex,
@@ -352,20 +565,20 @@ public struct ReaderContainerView: View {
                     preferOriginal: true
                 )
             } else {
-                let service = isMock ? store.mockService : store.activeService
                 asset = try? await store.pageCache.page(
                     galleryID: gallery.id,
                     pageIndex: pageIndex,
                     totalPages: gallery.pageCount,
                     preloadAhead: 0,
-                    service: service,
+                    service: store.activeService,
                     offlineLookup: nil
                 )
             }
-            if let asset {
+            if let asset, canPresentShare() {
                 let maxPx = preferOriginal ? 4096 : ReaderRenderedImageCache.defaultMaxPixelSize
-                resolvedImage = await Task.detached(priority: .userInitiated) {
-                    ReaderRenderedImageCache.decodeOrRenderPage(
+                let decode = Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard !Task.isCancelled else { return nil }
+                    return ReaderRenderedImageCache.decodeOrRenderPage(
                         asset: asset,
                         galleryTitle: gallery.title,
                         categoryLabel: gallery.category.displayName,
@@ -374,13 +587,44 @@ public struct ReaderContainerView: View {
                         totalPages: gallery.pageCount,
                         aspectRatio: gallery.coverAspectRatio,
                         maxPixelSize: maxPx,
-                        allowSyntheticFallback: isMock
+                        allowSyntheticFallback: false
                     )
-                }.value
+                }
+                resolvedImage = await withTaskCancellationHandler {
+                    await decode.value
+                } onCancel: {
+                    decode.cancel()
+                }
             }
         }
 
-        guard let image = resolvedImage else {
+        guard canPresentShare() else { return }
+        let hasImage = resolvedImage != nil
+        let pngData = resolvedImage?.pngData()
+        let jpgData = pngData == nil ? resolvedImage?.jpegData(compressionQuality: 0.95) : nil
+        #elseif os(macOS)
+        let renderedPage = try? await macPageLoader.pageForExport(macPageSource, index: pageIndex)
+        guard canPresentShare() else { return }
+        let hasImage = renderedPage != nil
+        let pngData: Data?
+        if let renderedPage {
+            let encode = Task.detached(priority: .userInitiated) { () -> Data? in
+                guard !Task.isCancelled else { return nil }
+                return renderedPage.pngData()
+            }
+            pngData = await withTaskCancellationHandler {
+                await encode.value
+            } onCancel: {
+                encode.cancel()
+            }
+        } else {
+            pngData = nil
+        }
+        let jpgData: Data? = nil
+        #endif
+
+        guard canPresentShare() else { return }
+        guard hasImage else {
             ComicHaptics.warning()
             store.showToast(
                 store.l10n.t(
@@ -393,9 +637,6 @@ public struct ReaderContainerView: View {
             return
         }
 
-        let safeID = gallery.id.replacingOccurrences(of: "/", with: "_")
-        let pngData = image.pngData()
-        let jpgData = pngData == nil ? image.jpegData(compressionQuality: 0.95) : nil
         guard let outputData = pngData ?? jpgData else {
             ComicHaptics.warning()
             store.showToast(
@@ -409,21 +650,34 @@ public struct ReaderContainerView: View {
             return
         }
 
+        let safeID = gallery.id.replacingOccurrences(of: "/", with: "_")
         let ext = pngData != nil ? "png" : "jpg"
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("comic_\(safeID)_p\(pageIndex + 1).\(ext)")
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("EhSwiftPageExport-\(UUID().uuidString)", isDirectory: true)
+        let tempURL = directory.appendingPathComponent("comic_\(safeID)_p\(pageIndex + 1).\(ext)")
         do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
             try outputData.write(to: tempURL, options: [.atomic])
+            guard canPresentShare() else {
+                try? fileManager.removeItem(at: directory)
+                return
+            }
             ComicHaptics.success()
             sharePageItem = ReaderShareFileItem(url: tempURL)
         } catch {
+            try? fileManager.removeItem(at: directory)
             ComicHaptics.warning()
             store.showToast(LogRedactor.redact(error.localizedDescription))
         }
     }
 
     private var shouldShowPrivacyBlur: Bool {
+        #if os(macOS)
+        store.settings.blurAppSwitcherPreview && store.isApplicationInactiveForPrivacy
+        #else
         store.settings.blurAppSwitcherPreview && scenePhase != .active
+        #endif
     }
 
     private var shouldProtectReaderContent: Bool {

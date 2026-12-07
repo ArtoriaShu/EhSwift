@@ -16,19 +16,35 @@ public struct QuickSearchSheetView: View {
     private var l10n: L10n { store.l10n }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Quick Searches", zhHans: "快捷搜索", zhHant: "快捷搜尋", ja: "クイック検索"),
+            minWidth: 480,
+            idealWidth: 560,
+            minHeight: 420,
+            idealHeight: 560
+        ) {
             List {
                 Section(l10n.t(en: "Save Active Query", zhHans: "保存当前搜索与筛选", zhHant: "儲存目前搜尋與篩選", ja: "現在の検索条件を保存")) {
-                    HStack {
+                    HStack(spacing: 10) {
                         TextField(
                             l10n.t(en: "Quick search name", zhHans: "快捷搜索名称", zhHant: "快捷搜尋名稱", ja: "クイック検索名"),
                             text: $newPresetName
                         )
-                        Button(l10n.save) {
-                            let name = newPresetName
-                            newPresetName = ""
-                            Task { await store.saveCurrentAsQuickSearch(name: name) }
+                        #if os(macOS)
+                        .textFieldStyle(.roundedBorder)
+                        #endif
+                        .onSubmit {
+                            saveNewPreset()
                         }
+
+                        Button(l10n.save) {
+                            saveNewPreset()
+                        }
+                        #if os(macOS)
+                        .buttonStyle(.borderedProminent)
+                        #else
+                        .buttonStyle(.bordered)
+                        #endif
                         .disabled(newPresetName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
@@ -54,12 +70,24 @@ public struct QuickSearchSheetView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.name)
                                         .font(.headline)
+                                        .foregroundStyle(.primary)
                                     Text(summaryLine(for: item.filter))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                             .swipeActions {
+                                Button(role: .destructive) {
+                                    Task { await store.deleteQuickSearch(id: item.id) }
+                                } label: {
+                                    Label(l10n.delete, systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
                                 Button(role: .destructive) {
                                     Task { await store.deleteQuickSearch(id: item.id) }
                                 } label: {
@@ -81,8 +109,20 @@ public struct QuickSearchSheetView: View {
                                 dismiss()
                             } label: {
                                 Label(query, systemImage: "clock.arrow.circlepath")
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                             .swipeActions {
+                                Button(role: .destructive) {
+                                    Task { await store.removeSearchHistoryEntry(query) }
+                                } label: {
+                                    Label(l10n.delete, systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
                                 Button(role: .destructive) {
                                     Task { await store.removeSearchHistoryEntry(query) }
                                 } label: {
@@ -100,18 +140,30 @@ public struct QuickSearchSheetView: View {
                                 Task { await store.clearSearchHistory() }
                             }
                             .font(.caption)
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
             }
-            .navigationTitle(l10n.t(en: "Quick Searches", zhHans: "快捷搜索", zhHant: "快捷搜尋", ja: "クイック検索"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.done) { dismiss() }
-                }
-            }
+            .comicInsetGroupedListStyle()
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
         }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { dismiss() }
+        }
+    }
+
+    private func saveNewPreset() {
+        let trimmed = newPresetName.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        let name = newPresetName
+        newPresetName = ""
+        Task { await store.saveCurrentAsQuickSearch(name: name) }
     }
 
     private func summaryLine(for filter: SearchFilter) -> String {

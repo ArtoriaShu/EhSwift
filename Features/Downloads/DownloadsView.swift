@@ -1,21 +1,10 @@
 import ComicCore
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
 private struct ExportedCBZItem: Identifiable {
     let id = UUID()
     let url: URL
-}
-
-private struct DownloadsActivityShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - Filter & Sort Models
@@ -93,10 +82,13 @@ public struct DownloadsView: View {
     @State private var searchQuery: String = ""
     @State private var showClearCompletedConfirmation: Bool = false
     @State private var showImportCBZPicker: Bool = false
-    @State private var isImportingArchive: Bool = false
+    @State private var archiveImportTask: Task<Void, Never>?
+    @State private var cbzExportTask: Task<Void, Never>?
     @State private var exportingGalleryID: String? = nil
     @State private var exportedCBZItem: ExportedCBZItem? = nil
     @State private var pendingCellularResumeGalleryID: String? = nil
+
+    private var isImportingArchive: Bool { archiveImportTask != nil }
 
     private let quotaOptionsMB: [Int] = [256, 512, 1024, 2048, 4096, 8192]
 
@@ -167,6 +159,11 @@ public struct DownloadsView: View {
                 ScrollView {
                     VStack(spacing: 20) {
                         storageQuotaBanner
+                            .padding(14)
+                            .background(
+                                Color.comicSecondarySystemGroupedBackground,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
                             .padding(.horizontal)
                             .padding(.top, 12)
 
@@ -192,6 +189,7 @@ public struct DownloadsView: View {
                         } actions: {
                             Button {
                                 ComicHaptics.selection()
+                                guard !store.isAppLocked else { return }
                                 showImportCBZPicker = true
                             } label: {
                                 Label(
@@ -297,9 +295,12 @@ public struct DownloadsView: View {
                         }
                     }
                 }
-                .listStyle(.insetGrouped)
+                .comicInsetGroupedListStyle()
             }
         }
+        #if os(macOS)
+        .onDrop(of: [.fileURL], isTargeted: nil, perform: importDroppedArchives)
+        #endif
         .navigationTitle(l10n.tabTitle(.downloads))
         .searchable(
             text: $searchQuery,
@@ -311,9 +312,10 @@ public struct DownloadsView: View {
             )
         )
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .comicTopBarTrailing) {
                 Button {
                     ComicHaptics.selection()
+                    guard !store.isAppLocked else { return }
                     showImportCBZPicker = true
                 } label: {
                     if isImportingArchive {
@@ -394,25 +396,23 @@ public struct DownloadsView: View {
             allowedContentTypes: [.zip, .archive],
             allowsMultipleSelection: false
         ) { result in
+            guard !store.isAppLocked, !isImportingArchive else { return }
             switch result {
             case .success(let urls):
                 guard let fileURL = urls.first else { return }
-                isImportingArchive = true
-                Task {
-                    let importResult = await store.importLocalArchive(from: fileURL)
-                    isImportingArchive = false
-                    if case .failure(let error) = importResult {
-                        ComicHaptics.warning()
-                        store.showToast(l10n.localizedErrorMessage(error))
-                    }
+                archiveImportTask = Task {
+                    defer { archiveImportTask = nil }
+                    await importArchive(from: fileURL)
                 }
             case .failure(let error):
-                ComicHaptics.warning()
-                store.showToast(l10n.localizedErrorMessage(error))
+                showImportError(error)
             }
         }
         .sheet(item: $exportedCBZItem) { item in
-            DownloadsActivityShareSheet(activityItems: [item.url])
+            ComicShareSheet(activityItems: [item.url])
+                .onDisappear {
+                    cleanupExportedArchiveDirectory(for: item.url)
+                }
         }
         .alert(
             l10n.t(
@@ -431,7 +431,10 @@ public struct DownloadsView: View {
             ) {
                 if let gid = pendingCellularResumeGalleryID {
                     pendingCellularResumeGalleryID = nil
-                    Task { await store.resumeOfflineDownload(galleryID: gid, bypassCellularWarning: true) }
+                    Task {
+                        guard !store.isAppLocked else { return }
+                        await store.resumeOfflineDownload(galleryID: gid, bypassCellularWarning: true)
+                    }
                 }
             }
             Button(l10n.cancel, role: .cancel) {
@@ -468,6 +471,7 @@ public struct DownloadsView: View {
             ) {
                 Task {
                     for task in completedTasks {
+                        guard !store.isAppLocked else { return }
                         await store.deleteOfflineDownload(galleryID: task.gallery.id)
                     }
                 }
@@ -482,6 +486,15 @@ public struct DownloadsView: View {
                     ja: "完了済みギャラリーのローカルファイルを削除して容量を確保します。閲覧進捗やお気に入りは保持されます。"
                 )
             )
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showClearCompletedConfirmation = false
+            showImportCBZPicker = false
+            exportedCBZItem = nil
+            pendingCellularResumeGalleryID = nil
+            archiveImportTask?.cancel()
+            cbzExportTask?.cancel()
         }
         .task {
             await store.refreshOfflineTasks()
@@ -558,6 +571,10 @@ public struct DownloadsView: View {
                     )
                     .font(.caption.weight(.medium))
                 }
+                #if os(macOS)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                #endif
             }
         }
         .padding(.vertical, 4)
@@ -599,6 +616,7 @@ public struct DownloadsView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
         }
         .padding(.vertical, 2)
     }
@@ -616,7 +634,7 @@ public struct DownloadsView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(
-                    isSelected ? Color.accentColor : Color(uiColor: .tertiarySystemFill),
+                    isSelected ? Color.accentColor : Color.comicTertiarySystemFill,
                     in: Capsule()
                 )
         }
@@ -627,6 +645,7 @@ public struct DownloadsView: View {
     // MARK: - Task Row Container (Split vs Compact Navigation)
 
     private func requestResume(galleryID: String) {
+        guard !store.isAppLocked else { return }
         if store.settings.warnOnCellularDownload && store.isOnCellularNetwork {
             pendingCellularResumeGalleryID = galleryID
         } else {
@@ -635,19 +654,39 @@ public struct DownloadsView: View {
     }
 
     private func exportCBZ(galleryID: String) {
-        guard exportingGalleryID == nil else { return }
+        guard !store.isAppLocked, cbzExportTask == nil else { return }
         exportingGalleryID = galleryID
-        Task {
+        cbzExportTask = Task {
+            defer {
+                cbzExportTask = nil
+                exportingGalleryID = nil
+            }
+            guard !Task.isCancelled, !store.isAppLocked else { return }
             let result = await store.exportOfflineCBZ(galleryID: galleryID)
-            exportingGalleryID = nil
+            guard !Task.isCancelled, !store.isAppLocked else {
+                if case .success(let url) = result {
+                    cleanupExportedArchiveDirectory(for: url)
+                }
+                return
+            }
             switch result {
             case .success(let url):
                 ComicHaptics.success()
                 exportedCBZItem = ExportedCBZItem(url: url)
             case .failure(let error):
+                if error is CancellationError { return }
                 ComicHaptics.warning()
                 store.showToast(l10n.localizedErrorMessage(error))
             }
+        }
+    }
+
+    private func cleanupExportedArchiveDirectory(for fileURL: URL) {
+        let parent = fileURL.deletingLastPathComponent()
+        if parent.lastPathComponent.hasPrefix("EhSwiftCBZExport-") {
+            try? FileManager.default.removeItem(at: parent)
+        } else {
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 
@@ -695,6 +734,73 @@ public struct DownloadsView: View {
         }
     }
 
+    private func importArchive(from url: URL) async {
+        guard !Task.isCancelled, !store.isAppLocked else { return }
+        let result = await store.importLocalArchive(from: url)
+        guard !Task.isCancelled, !store.isAppLocked else { return }
+        if case .failure(let error) = result {
+            showImportError(error)
+        }
+    }
+
+    private func showImportError(_ error: any Error) {
+        ComicHaptics.warning()
+        store.showToast(l10n.localizedErrorMessage(error))
+    }
+
+    #if os(macOS)
+    private func importDroppedArchives(_ providers: [NSItemProvider]) -> Bool {
+        let fileURLType = UTType.fileURL.identifier
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(fileURLType) }
+        guard !store.isAppLocked, !isImportingArchive, !fileProviders.isEmpty else { return false }
+
+        let (files, continuation) = AsyncStream.makeStream(of: Result<URL, any Error>.self)
+        let loads = DispatchGroup()
+        let progress = fileProviders.map { provider in
+            loads.enter()
+            return provider.loadDataRepresentation(forTypeIdentifier: fileURLType) { data, error in
+                defer { loads.leave() }
+                if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
+                    continuation.yield(.success(url))
+                } else {
+                    continuation.yield(.failure(error ?? CocoaError(.fileReadUnknown)))
+                }
+            }
+        }
+        continuation.onTermination = { termination in
+            if case .cancelled = termination {
+                for load in progress {
+                    load.cancel()
+                }
+            }
+        }
+        loads.notify(queue: .main) { continuation.finish() }
+
+        archiveImportTask = Task {
+            defer { archiveImportTask = nil }
+            for await result in files {
+                guard !Task.isCancelled, !store.isAppLocked else { return }
+                switch result {
+                case .success(let url):
+                    guard ["cbz", "zip"].contains(url.pathExtension.lowercased()) else {
+                        store.showToast(l10n.t(
+                            en: "Drop a CBZ or ZIP archive to import it.",
+                            zhHans: "请拖入 CBZ 或 ZIP 压缩包以导入。",
+                            zhHant: "請拖入 CBZ 或 ZIP 壓縮檔以匯入。",
+                            ja: "インポートする CBZ または ZIP をドロップしてください。"
+                        ))
+                        continue
+                    }
+                    await importArchive(from: url)
+                case .failure(let error):
+                    showImportError(error)
+                }
+            }
+        }
+        return true
+    }
+    #endif
+
     @ViewBuilder
     private func taskContextMenu(for task: OfflineDownloadTask) -> some View {
         if task.status == .completed {
@@ -715,6 +821,33 @@ public struct DownloadsView: View {
                     systemImage: "square.and.arrow.up"
                 )
             }
+
+            #if os(macOS)
+            Button {
+                Task {
+                    do {
+                        guard !store.isAppLocked else { return }
+                        // The engine resolves both paths and requires a strict descendant of the storage root.
+                        let url = try await store.downloadEngine.validatedGalleryDirectory(galleryID: task.gallery.id)
+                        guard !store.isAppLocked else { return }
+                        var isDirectory: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                              isDirectory.boolValue else {
+                            throw CocoaError(.fileReadNoSuchFile)
+                        }
+                        ComicPlatform.revealInFinder(url: url)
+                    } catch {
+                        guard !store.isAppLocked else { return }
+                        store.showToast(l10n.localizedErrorMessage(error))
+                    }
+                }
+            } label: {
+                Label(
+                    l10n.t(en: "Reveal in Finder", zhHans: "在访达中显示", zhHant: "在 Finder 中顯示", ja: "Finder に表示"),
+                    systemImage: "folder"
+                )
+            }
+            #endif
         }
         Menu(l10n.t(en: "Move Label", zhHans: "移动标签分组", zhHant: "移動標籤分組", ja: "ラベルを移動")) {
             ForEach(["Default", "Reading List", "Short Reads", "Archive"], id: \.self) { label in
@@ -814,7 +947,7 @@ private struct DownloadTaskHeader: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .background(Color.comicTertiarySystemFill, in: Capsule())
                         .lineLimit(1)
                 }
 
@@ -990,6 +1123,9 @@ private struct DownloadTaskFooterAndActions: View {
 
                 Spacer(minLength: 0)
             }
+            #if os(macOS)
+            .controlSize(.small)
+            #endif
         }
     }
 

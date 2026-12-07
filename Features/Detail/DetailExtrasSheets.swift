@@ -1,6 +1,5 @@
 import ComicCore
 import SwiftUI
-import UIKit
 
 // MARK: - Archive Download Sheet (Transparent GP/Credit Cost + In-App ZIP Import & Safari Download)
 
@@ -26,7 +25,13 @@ public struct ArchiveDownloadSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: store.l10n.archiveDownload,
+            minWidth: 520,
+            idealWidth: 600,
+            minHeight: 440,
+            idealHeight: 580
+        ) {
             Group {
                 if isLoading {
                     VStack(spacing: 12) {
@@ -86,7 +91,11 @@ public struct ArchiveDownloadSheetView: View {
                                                 .foregroundStyle(option.isFree ? .green : .orange)
                                                 .background((option.isFree ? Color.green : Color.orange).opacity(0.14), in: Capsule())
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 2)
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
                                     .disabled(isRequestingLink)
                                 }
                             }
@@ -127,53 +136,57 @@ public struct ArchiveDownloadSheetView: View {
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .comicInsetGroupedListStyle()
                 }
             }
-            .navigationTitle(store.l10n.archiveDownload)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.l10n.done) { dismiss() }
-                }
-            }
-            .task {
-                await loadInfo()
-            }
-            .confirmationDialog(
-                store.l10n.t(en: "Confirm Archive Download", zhHans: "确认归档下载", zhHant: "確認歸檔下載", ja: "アーカイブDLの確認"),
-                isPresented: Binding(get: { pendingOption != nil }, set: { if !$0 { pendingOption = nil } }),
-                titleVisibility: .visible
-            ) {
-                if let option = pendingOption {
-                    Button(store.l10n.t(
-                        en: "Download & Import In-App (\(option.costDescription))",
-                        zhHans: "应用内下载并解压阅读（\(option.costDescription)）",
-                        zhHant: "應用內下載並解壓閱讀（\(option.costDescription)）",
-                        ja: "アプリ内でDLして展開（\(option.costDescription)）"
-                    )) {
-                        let res = option.resolution
-                        pendingOption = nil
-                        Task { await downloadInApp(resolution: res) }
-                    }
-                    Button(store.l10n.t(
-                        en: "Open in Safari (\(option.costDescription))",
-                        zhHans: "在 Safari 打开下载（\(option.costDescription)）",
-                        zhHant: "在 Safari 開啟下載（\(option.costDescription)）",
-                        ja: "Safariで開く（\(option.costDescription)）"
-                    )) {
-                        let res = option.resolution
-                        pendingOption = nil
-                        Task { await requestDownload(resolution: res) }
-                    }
-                }
-                Button(store.l10n.cancel, role: .cancel) {
+        } trailingFooter: {
+            Button(store.l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
+        }
+        .task {
+            await loadInfo()
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            pendingOption = nil
+            dismiss()
+        }
+        .confirmationDialog(
+            store.l10n.t(en: "Confirm Archive Download", zhHans: "确认归档下载", zhHant: "確認歸檔下載", ja: "アーカイブDLの確認"),
+            isPresented: Binding(get: { pendingOption != nil }, set: { if !$0 { pendingOption = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let option = pendingOption {
+                Button(store.l10n.t(
+                    en: "Download & Import In-App (\(option.costDescription))",
+                    zhHans: "应用内下载并解压阅读（\(option.costDescription)）",
+                    zhHant: "應用內下載並解壓閱讀（\(option.costDescription)）",
+                    ja: "アプリ内でDLして展開（\(option.costDescription)）"
+                )) {
+                    let res = option.resolution
                     pendingOption = nil
+                    Task { await downloadInApp(resolution: res) }
                 }
-            } message: {
-                if let option = pendingOption {
-                    Text("\(option.title) · \(option.fileSizeDescription)\n\(store.l10n.t(en: "Server Cost:", zhHans: "服务器费用：", zhHant: "伺服器費用：", ja: "費用：")) \(option.costDescription)")
+                Button(store.l10n.t(
+                    en: "Open in Safari (\(option.costDescription))",
+                    zhHans: "在 Safari 打开下载（\(option.costDescription)）",
+                    zhHant: "在 Safari 開啟下載（\(option.costDescription)）",
+                    ja: "Safariで開く（\(option.costDescription)）"
+                )) {
+                    let res = option.resolution
+                    pendingOption = nil
+                    Task { await requestDownload(resolution: res) }
                 }
+            }
+            Button(store.l10n.cancel, role: .cancel) {
+                pendingOption = nil
+            }
+        } message: {
+            if let option = pendingOption {
+                Text("\(option.title) · \(option.fileSizeDescription)\n\(store.l10n.t(en: "Server Cost:", zhHans: "服务器费用：", zhHant: "伺服器費用：", ja: "費用：")) \(option.costDescription)")
             }
         }
     }
@@ -237,13 +250,18 @@ public struct GalleryCommentsSheetView: View {
     }
 
     private var canPost: Bool {
-        if store.settings.serviceMode == .mockSanitized { return true }
         if case .authorized = store.sessionStatus { return true }
         return false
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: "\(store.l10n.commentsTitle) (\(comments.count))",
+            minWidth: 560,
+            idealWidth: 680,
+            minHeight: 480,
+            idealHeight: 640
+        ) {
             VStack(spacing: 0) {
                 if let statusError {
                     Text(statusError)
@@ -330,16 +348,18 @@ public struct GalleryCommentsSheetView: View {
                                 Spacer()
                                 if isLoadingAll {
                                     ProgressView()
+                                        .controlSize(.small)
                                 } else {
                                     Label(store.l10n.loadAllComments, systemImage: "text.bubble")
                                 }
                                 Spacer()
                             }
                         }
+                        .buttonStyle(.borderless)
                         .disabled(isLoadingAll)
                     }
                 }
-                .listStyle(.insetGrouped)
+                .comicInsetGroupedListStyle()
 
                 Divider()
 
@@ -361,6 +381,7 @@ public struct GalleryCommentsSheetView: View {
                     } label: {
                         if isPosting {
                             ProgressView()
+                                .controlSize(.small)
                         } else {
                             Image(systemName: "paperplane.fill")
                                 .font(.headline)
@@ -374,50 +395,81 @@ public struct GalleryCommentsSheetView: View {
                 .padding(.vertical, 10)
                 .background(.bar)
             }
-            .navigationTitle("\(store.l10n.commentsTitle) (\(comments.count))")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.l10n.done) { dismiss() }
-                }
-            }
-            .sheet(item: $editingComment) { target in
-                NavigationStack {
-                    Form {
+        } trailingFooter: {
+            Button(store.l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            editingComment = nil
+            dismiss()
+        }
+        .sheet(item: $editingComment) { target in
+            ComicSheetContainer(
+                title: store.l10n.t(en: "Edit Comment", zhHans: "编辑评论", zhHant: "編輯評論", ja: "コメント編集"),
+                minWidth: 460,
+                idealWidth: 540,
+                minHeight: 280,
+                idealHeight: 360
+            ) {
+                Form {
+                    Section(store.l10n.t(en: "Comment", zhHans: "评论内容", zhHant: "評論內容", ja: "コメント")) {
                         TextField(
-                            store.l10n.t(en: "Edit comment (min 10 chars)", zhHans: "编辑评论（至少 10 字）", zhHant: "編輯評論（至少 10 字）", ja: "コメントを編集"),
+                            "",
                             text: $editDraftText,
+                            prompt: Text(store.l10n.t(en: "Edit comment (min 10 chars)", zhHans: "编辑评论（至少 10 字）", zhHant: "編輯評論（至少 10 字）", ja: "コメントを編集")),
                             axis: .vertical
                         )
-                        .lineLimit(3...8)
-                    }
-                    .navigationTitle(store.l10n.t(en: "Edit Comment", zhHans: "编辑评论", zhHant: "編輯評論", ja: "コメント編集"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(store.l10n.cancel) { editingComment = nil }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(store.l10n.t(en: "Save", zhHans: "保存", zhHant: "儲存", ja: "保存")) {
-                                let cid = target.id
-                                let text = editDraftText
-                                editingComment = nil
-                                Task {
-                                    switch await store.editComment(gallery: gallery, commentID: cid, text: text) {
-                                    case .success(let updated):
-                                        comments = updated
-                                    case .failure(let err):
-                                        statusError = err.localizedDescription
-                                    }
-                                }
-                            }
-                            .disabled(editDraftText.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
-                        }
+                        .labelsHidden()
+                        .lineLimit(4...10)
+                        #if os(macOS)
+                        .textFieldStyle(.roundedBorder)
+                        #endif
                     }
                 }
-                .presentationDetents([.medium])
+                .comicGroupedFormStyle()
+            } leadingFooter: {
+                #if os(iOS)
+                Button(store.l10n.cancel) { editingComment = nil }
+                #else
+                EmptyView()
+                #endif
+            } trailingFooter: {
+                #if os(macOS)
+                HStack(spacing: 8) {
+                    Button(store.l10n.cancel) { editingComment = nil }
+                        .keyboardShortcut(.cancelAction)
+                    saveEditedCommentButton(for: target)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+                #else
+                saveEditedCommentButton(for: target)
+                    .fontWeight(.semibold)
+                #endif
+            }
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func saveEditedCommentButton(for target: GalleryComment) -> some View {
+        Button(store.l10n.t(en: "Save", zhHans: "保存", zhHant: "儲存", ja: "保存")) {
+            let cid = target.id
+            let text = editDraftText
+            editingComment = nil
+            Task {
+                switch await store.editComment(gallery: gallery, commentID: cid, text: text) {
+                case .success(let updated):
+                    comments = updated
+                case .failure(let err):
+                    statusError = err.localizedDescription
+                }
             }
         }
+        .disabled(editDraftText.trimmingCharacters(in: .whitespacesAndNewlines).count < 10)
     }
 
     private func vote(comment: GalleryComment, value: Int) async {
@@ -487,7 +539,13 @@ public struct GalleryTorrentsSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: store.l10n.t(en: "Torrents", zhHans: "BT 种子列表", zhHant: "BT 種子清單", ja: "トレント"),
+            minWidth: 540,
+            idealWidth: 640,
+            minHeight: 440,
+            idealHeight: 580
+        ) {
             Group {
                 if isLoading {
                     ProgressView()
@@ -531,7 +589,7 @@ public struct GalleryTorrentsSheetView: View {
                             HStack(spacing: 10) {
                                 if let magnet = torrent.magnetURI {
                                     Button {
-                                        UIPasteboard.general.string = magnet
+                                        ComicPlatform.copyToPasteboard(magnet)
                                         ComicHaptics.success()
                                         store.showToast(store.l10n.t(en: "Magnet link copied", zhHans: "磁力链接已复制", zhHant: "磁力連結已複製", ja: "マグネットリンクをコピーしました"))
                                     } label: {
@@ -554,17 +612,19 @@ public struct GalleryTorrentsSheetView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    .listStyle(.insetGrouped)
+                    .comicInsetGroupedListStyle()
                 }
             }
-            .navigationTitle(store.l10n.t(en: "Torrents", zhHans: "BT 种子列表", zhHant: "BT 種子清單", ja: "トレント"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.l10n.done) { dismiss() }
-                }
-            }
-            .task { await load() }
+        } trailingFooter: {
+            Button(store.l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
+        }
+        .task { await load() }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { dismiss() }
         }
     }
 
@@ -598,7 +658,13 @@ public struct GalleryStatsSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: store.l10n.t(en: "Gallery Stats", zhHans: "画廊统计", zhHant: "畫廊統計", ja: "ギャラリー統計"),
+            minWidth: 480,
+            idealWidth: 560,
+            minHeight: 420,
+            idealHeight: 540
+        ) {
             Group {
                 if isLoading {
                     ProgressView()
@@ -628,24 +694,26 @@ public struct GalleryStatsSheetView: View {
                             LabeledContent(store.l10n.t(en: "Daily Rank", zhHans: "日榜排名", zhHant: "日榜排名", ja: "日間順位"), value: stats.rankYesterday ?? "—")
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .comicInsetGroupedListStyle()
                 }
             }
-            .navigationTitle(store.l10n.t(en: "Gallery Stats", zhHans: "画廊统计", zhHant: "畫廊統計", ja: "ギャラリー統計"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(store.l10n.done) { dismiss() }
-                }
+        } trailingFooter: {
+            Button(store.l10n.done) { dismiss() }
+                #if os(macOS)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+                #endif
+        }
+        .task {
+            isLoading = true
+            switch await store.loadGalleryStats(for: gallery) {
+            case .success(let info): stats = info
+            case .failure(let err): errorMessage = err.localizedDescription
             }
-            .task {
-                isLoading = true
-                switch await store.loadGalleryStats(for: gallery) {
-                case .success(let info): stats = info
-                case .failure(let err): errorMessage = err.localizedDescription
-                }
-                isLoading = false
-            }
+            isLoading = false
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { dismiss() }
         }
     }
 }
@@ -670,8 +738,29 @@ public struct GalleryRatingSheetView: View {
         self._ratingValue = State(initialValue: initial > 0 ? initial : 4.5)
     }
 
+    private func submitRating() {
+        Task {
+            isSubmitting = true
+            errorMessage = nil
+            let err = await store.rateGallery(gallery, rating: ratingValue)
+            isSubmitting = false
+            if let err {
+                errorMessage = err
+            } else {
+                onRated()
+                dismiss()
+            }
+        }
+    }
+
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: store.l10n.t(en: "Rate Gallery", zhHans: "给画廊评分", zhHant: "給畫廊評分", ja: "ギャラリーを評価"),
+            minWidth: 400,
+            idealWidth: 460,
+            minHeight: 300,
+            idealHeight: 340
+        ) {
             VStack(spacing: 18) {
                 Text(String(format: "%.1f / 5.0", ratingValue))
                     .font(.largeTitle.bold().monospacedDigit())
@@ -705,19 +794,9 @@ public struct GalleryRatingSheetView: View {
                         .padding(.horizontal, 24)
                 }
 
+                #if os(iOS)
                 Button {
-                    Task {
-                        isSubmitting = true
-                        errorMessage = nil
-                        let err = await store.rateGallery(gallery, rating: ratingValue)
-                        isSubmitting = false
-                        if let err {
-                            errorMessage = err
-                        } else {
-                            onRated()
-                            dismiss()
-                        }
-                    }
+                    submitRating()
                 } label: {
                     if isSubmitting {
                         ProgressView().frame(maxWidth: .infinity)
@@ -731,15 +810,42 @@ public struct GalleryRatingSheetView: View {
                 .controlSize(.large)
                 .padding(.horizontal, 24)
                 .disabled(isSubmitting)
+                #endif
             }
-            .padding(.vertical, 24)
-            .navigationTitle(store.l10n.t(en: "Rate Gallery", zhHans: "给画廊评分", zhHant: "給畫廊評分", ja: "ギャラリーを評価"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(store.l10n.cancel) { dismiss() }
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } leadingFooter: {
+            #if os(iOS)
+            Button(store.l10n.cancel) { dismiss() }
+            #else
+            EmptyView()
+            #endif
+        } trailingFooter: {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                Button(store.l10n.cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+
+                Button {
+                    submitRating()
+                } label: {
+                    if isSubmitting {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Text(store.l10n.t(en: "Submit Rating", zhHans: "提交评分", zhHant: "提交評分", ja: "評価を送信"))
+                    }
                 }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(isSubmitting)
             }
+            #else
+            EmptyView()
+            #endif
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            if locked { dismiss() }
         }
     }
 }

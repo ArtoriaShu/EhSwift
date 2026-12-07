@@ -1,7 +1,9 @@
 import ComicCore
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 private struct LibraryBackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
@@ -25,18 +27,9 @@ private struct DiagnosticLogShareItem: Identifiable {
     let url: URL
 }
 
-private struct SettingsActivityShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 public struct SettingsView: View {
     @Bindable var store: AppStore
+    public let showsAccountLink: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -49,19 +42,24 @@ public struct SettingsView: View {
     @State private var showBackupExporter: Bool = false
     @State private var showBackupImporter: Bool = false
     @State private var showFeedOrderSheet: Bool = false
+    #if os(iOS)
     @State private var currentAlternateIconName: String? = UIApplication.shared.alternateIconName
-    @State private var isProcessingBackup: Bool = false
+    #endif
+    @State private var backupTask: Task<Void, Never>?
+    @State private var diagnosticLogExportTask: Task<Void, Never>?
     @State private var diagnosticLogShareItem: DiagnosticLogShareItem? = nil
 
     private let quotaOptionsMB: [Int] = [256, 512, 1024, 2048, 4096, 8192]
     private let pageCacheOptionsMinutes: [Int] = [0, 15, 60, 360, 1440]
     private let downloadDelayOptionsMs: [Int] = [0, 300, 600, 1000, 1500, 2000]
 
-    public init(store: AppStore) {
+    public init(store: AppStore, showsAccountLink: Bool = true) {
         self.store = store
+        self.showsAccountLink = showsAccountLink
     }
 
     private var l10n: L10n { store.l10n }
+    private var isProcessingBackup: Bool { backupTask != nil }
 
     private var appVersionLabel: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -75,7 +73,9 @@ public struct SettingsView: View {
 
     public var body: some View {
         Form {
-            accountSection
+            if showsAccountLink {
+                accountSection
+            }
             appearanceAndBrowseSection
             tagTranslationAndFavoritesSection
             readerDefaultsSection
@@ -85,13 +85,16 @@ public struct SettingsView: View {
             contentBlockRulesSection
             aboutAndAccessibilitySection
         }
+        .comicGroupedFormStyle()
         .navigationTitle(l10n.tabTitle(.settings))
         .fileExporter(
             isPresented: $showBackupExporter,
             document: backupExportDocument,
-            contentType: .json,
+            contentTypes: [.json],
             defaultFilename: "ios-comic-client-backup"
         ) { result in
+            backupExportDocument = nil
+            guard !store.isAppLocked else { return }
             switch result {
             case .success:
                 ComicHaptics.success()
@@ -107,40 +110,33 @@ public struct SettingsView: View {
                 ComicHaptics.warning()
                 store.showToast(LogRedactor.redact(error.localizedDescription))
             }
+        } onCancellation: {
+            backupExportDocument = nil
         }
         .fileImporter(
             isPresented: $showBackupImporter,
             allowedContentTypes: [.json],
             allowsMultipleSelection: false
         ) { result in
+            guard !store.isAppLocked else { return }
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                isProcessingBackup = true
-                Task {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    do {
-                        let data = try Data(contentsOf: url)
-                        try await store.importLibraryBackupData(data)
-                    } catch {
-                        ComicHaptics.warning()
-                        store.showToast(LogRedactor.redact(error.localizedDescription))
-                    }
-                    isProcessingBackup = false
-                }
+                importBackup(from: url)
             case .failure(let error):
                 ComicHaptics.warning()
                 store.showToast(LogRedactor.redact(error.localizedDescription))
             }
         }
         .sheet(item: $diagnosticLogShareItem) { item in
-            SettingsActivityShareSheet(activityItems: [item.url])
+            ComicShareSheet(activityItems: [item.url])
         }
         .sheet(isPresented: $showFeedOrderSheet) {
             BrowseFeedOrderSheetView(store: store)
+                #if os(iOS)
                 .presentationDetents([.medium, .large])
                 .presentationCornerRadius(28)
+                #endif
         }
         .confirmationDialog(
             l10n.t(
@@ -161,8 +157,12 @@ public struct SettingsView: View {
                 ),
                 role: .destructive
             ) {
+                guard !store.isAppLocked else { return }
                 ComicHaptics.warning()
-                Task { await store.wipeAllLocalData() }
+                Task {
+                    guard !store.isAppLocked else { return }
+                    await store.wipeAllLocalData()
+                }
             }
             Button(l10n.cancel, role: .cancel) {}
         } message: {
@@ -175,6 +175,17 @@ public struct SettingsView: View {
                 )
             )
         }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showWipeConfirmation = false
+            showBackupExporter = false
+            backupExportDocument = nil
+            showBackupImporter = false
+            showFeedOrderSheet = false
+            diagnosticLogShareItem = nil
+            backupTask?.cancel()
+            diagnosticLogExportTask?.cancel()
+        }
         .task {
             await store.refreshCacheStats()
             await store.refreshSessionStatus()
@@ -182,66 +193,79 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Account & Service Mode
+    private var isSignedIn: Bool {
+        if case .authorized = store.sessionStatus { return true }
+        return false
+    }
 
     private var accountSection: some View {
-        Section(
-            l10n.t(
-                en: "Account & Service",
-                zhHans: "账号与服务",
-                zhHant: "帳號與服務",
-                ja: "アカウントとサービス"
-            )
-        ) {
+        Section(l10n.tabTitle(.account)) {
+            accountStatus
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+
+            #if os(macOS)
+            Button {
+                guard !store.isAppLocked else { return }
+                store.selectedDestination = .account
+            } label: {
+                accountActionLabel
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isAppLocked)
+            #else
             NavigationLink {
                 AccountView(store: store)
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "person.badge.shield.checkmark")
-                        .font(.title3)
-                        .foregroundStyle(.tint)
+                accountActionLabel
+                    .foregroundStyle(.tint)
+            }
+            .disabled(store.isAppLocked)
+            #endif
+        }
+    }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(
-                            l10n.t(
-                                en: "Account & Service Mode",
-                                zhHans: "账号与服务模式",
-                                zhHant: "帳號與服務模式",
-                                ja: "アカウントとサービスモード"
-                            )
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        Text(localizedServiceMode(store.settings.serviceMode))
-                            .font(.caption)
+    private var accountStatus: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isSignedIn ? "checkmark.seal.fill" : "person.crop.circle.badge.plus")
+                .font(.title2)
+                .foregroundStyle(isSignedIn ? Color.green : Color.accentColor)
+                .accessibilityHidden(true)
+
+            if case .authorized(let username, _, _) = store.sessionStatus {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(username)
+                        .font(.headline)
+
+                    Text(store.activeLiveHostLabel)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l10n.t(en: "Not Signed In", zhHans: "未登录", zhHant: "未登入", ja: "未サインイン"))
+                        .font(.headline)
+
+                    if case .expired = store.sessionStatus {
+                        Text(l10n.t(en: "Session expired", zhHans: "登录会话已过期", zhHant: "登入連線已過期", ja: "セッションの有効期限切れ"))
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-
-                    Spacer()
-
-                    sessionBadgeView
                 }
-                .padding(.vertical, 2)
             }
         }
     }
 
-    private var sessionBadgeView: some View {
-        let info: (text: String, color: Color) = switch store.sessionStatus {
-        case .mockActive:
-            (l10n.t(en: "Mock", zhHans: "模拟", zhHant: "模擬", ja: "モック"), .blue)
-        case .signedOut:
-            (l10n.t(en: "Signed Out", zhHans: "未登录", zhHant: "未登入", ja: "未ログイン"), .secondary)
-        case .authorized:
-            (l10n.t(en: "Authorized", zhHans: "已登录", zhHant: "已登入", ja: "認証済み"), .green)
-        case .expired:
-            (l10n.t(en: "Expired", zhHans: "已过期", zhHant: "已過期", ja: "期限切れ"), .orange)
-        }
-        return Text(info.text)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(info.color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(info.color.opacity(0.14), in: Capsule())
+    private var accountActionLabel: some View {
+        Label(
+            isSignedIn
+                ? l10n.t(en: "Manage Account", zhHans: "管理账号", zhHant: "管理帳號", ja: "アカウントを管理")
+                : l10n.t(en: "Sign In", zhHans: "登录", zhHant: "登入", ja: "サインイン"),
+            systemImage: isSignedIn ? "person.crop.circle" : "arrow.right.circle.fill"
+        )
+        .fontWeight(.semibold)
     }
 
     // MARK: - Appearance & Display
@@ -281,6 +305,7 @@ public struct SettingsView: View {
                 }
             }
 
+            #if os(iOS)
             NavigationLink {
                 AppIconPickerView(
                     l10n: l10n,
@@ -308,6 +333,7 @@ public struct SettingsView: View {
                         )
                 }
             }
+            #endif
 
             Picker(
                 l10n.t(en: "Browse Density", zhHans: "浏览布局密度", zhHant: "瀏覽版面密度", ja: "閲覧レイアウト"),
@@ -732,6 +758,7 @@ public struct SettingsView: View {
                 }
             }
 
+            #if os(iOS)
             Toggle(
                 l10n.t(
                     en: "Keep Screen Awake",
@@ -746,6 +773,7 @@ public struct SettingsView: View {
                     }
                 )
             )
+            #endif
 
             Toggle(
                 l10n.t(
@@ -942,8 +970,9 @@ public struct SettingsView: View {
     private var backupAndDiagnosticsSection: some View {
         Section {
             Button {
+                guard !store.isAppLocked else { return }
                 ComicHaptics.selection()
-                Task { await exportBackupAction() }
+                exportBackupAction()
             } label: {
                 HStack {
                     if isProcessingBackup {
@@ -966,6 +995,7 @@ public struct SettingsView: View {
             .disabled(isProcessingBackup)
 
             Button {
+                guard !store.isAppLocked else { return }
                 ComicHaptics.selection()
                 showBackupImporter = true
             } label: {
@@ -982,8 +1012,9 @@ public struct SettingsView: View {
             .disabled(isProcessingBackup)
 
             Button {
+                guard !store.isAppLocked else { return }
                 ComicHaptics.selection()
-                Task { await exportDiagnosticLogAction() }
+                exportDiagnosticLogAction()
             } label: {
                 Label(
                     l10n.t(
@@ -1016,35 +1047,106 @@ public struct SettingsView: View {
         }
     }
 
-    private func exportBackupAction() async {
-        guard !isProcessingBackup else { return }
-        isProcessingBackup = true
-        defer { isProcessingBackup = false }
-        do {
+    private func exportBackupAction() {
+        startBackupTask {
             let data = try await store.exportLibraryBackupData()
+            guard !Task.isCancelled, !store.isAppLocked else { return }
             backupExportDocument = LibraryBackupDocument(data: data)
             showBackupExporter = true
-        } catch {
-            ComicHaptics.warning()
-            store.showToast(LogRedactor.redact(error.localizedDescription))
         }
     }
 
-    private func exportDiagnosticLogAction() async {
-        let logText = await store.exportDiagnosticLogText()
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ios-comic-client-diagnostics.txt")
-        do {
-            try logText.write(to: tempURL, atomically: true, encoding: .utf8)
-            ComicHaptics.success()
-            diagnosticLogShareItem = DiagnosticLogShareItem(url: tempURL)
-        } catch {
-            ComicHaptics.warning()
-            store.showToast(LogRedactor.redact(error.localizedDescription))
+    private func importBackup(from url: URL) {
+        startBackupTask {
+            let reader = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                return try Data(contentsOf: url)
+            }
+            let data = try await withTaskCancellationHandler {
+                try await reader.value
+            } onCancel: {
+                reader.cancel()
+            }
+            guard !Task.isCancelled, !store.isAppLocked else { return }
+            try await store.importLibraryBackupData(data)
+        }
+    }
+
+    private func startBackupTask(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !store.isAppLocked else { return }
+        guard backupTask == nil else { return }
+        backupTask = Task {
+            defer { backupTask = nil }
+            guard !Task.isCancelled, !store.isAppLocked else { return }
+            do {
+                try await operation()
+            } catch {
+                guard !Task.isCancelled, !store.isAppLocked else { return }
+                ComicHaptics.warning()
+                store.showToast(LogRedactor.redact(error.localizedDescription))
+            }
+        }
+    }
+
+    private func exportDiagnosticLogAction() {
+        guard !store.isAppLocked, diagnosticLogExportTask == nil else { return }
+        diagnosticLogExportTask = Task {
+            defer { diagnosticLogExportTask = nil }
+            guard !Task.isCancelled, !store.isAppLocked else { return }
+            let logText = await store.exportDiagnosticLogText()
+            guard !Task.isCancelled, !store.isAppLocked else { return }
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ios-comic-client-diagnostics.txt")
+            do {
+                try logText.write(to: tempURL, atomically: true, encoding: .utf8)
+                ComicHaptics.success()
+                diagnosticLogShareItem = DiagnosticLogShareItem(url: tempURL)
+            } catch {
+                ComicHaptics.warning()
+                store.showToast(LogRedactor.redact(error.localizedDescription))
+            }
         }
     }
 
     // MARK: - Privacy & Security
+
+    private var appLockTitle: String {
+        #if os(macOS)
+        l10n.t(
+            en: "App Lock (Touch ID or Mac password)",
+            zhHans: "触控 ID 或 Mac 密码应用锁",
+            zhHant: "Touch ID 或 Mac 密碼應用程式鎖",
+            ja: "Touch ID または Mac のパスワードでアプリをロック"
+        )
+        #else
+        l10n.t(
+            en: "Face ID / Touch ID App Lock",
+            zhHans: "面容 ID / 触控 ID 应用锁",
+            zhHant: "Face ID / Touch ID 應用程式鎖",
+            ja: "Face ID / Touch ID アプリロック"
+        )
+        #endif
+    }
+
+    private var appLockUnavailableMessage: String {
+        #if os(macOS)
+        l10n.t(
+            en: "Set up Touch ID or a Mac password in System Settings before turning on App Lock.",
+            zhHans: "请先在“系统设置”中设置触控 ID 或 Mac 密码，再开启应用锁。",
+            zhHant: "請先在「系統設定」中設定 Touch ID 或 Mac 密碼，再開啟應用程式鎖。",
+            ja: "アプリロックを有効にする前に、システム設定で Touch ID または Mac のパスワードを設定してください。"
+        )
+        #else
+        l10n.t(
+            en: "Enable Face ID, Touch ID, or a device passcode in iOS Settings before turning on App Lock.",
+            zhHans: "请先在系统设置中启用面容 ID、触控 ID 或设备密码，再开启应用锁。",
+            zhHant: "請先在系統設定中啟用 Face ID、Touch ID 或裝置密碼，再開啟應用程式鎖。",
+            ja: "アプリロックを有効にする前に、設定で Face ID・Touch ID またはパスコードを設定してください。"
+        )
+        #endif
+    }
 
     private var privacyAndSecuritySection: some View {
         Section(
@@ -1058,29 +1160,18 @@ public struct SettingsView: View {
             Toggle(isOn: Binding(
                 get: { store.settings.appLockEnabled },
                 set: { value in
+                    guard !store.isAppLocked else { return }
                     if value && !store.canAuthenticateDeviceOwner() {
-                        store.showToast(
-                            l10n.t(
-                                en: "Enable Face ID, Touch ID, or a device passcode in iOS Settings before turning on App Lock.",
-                                zhHans: "请先在系统设置中启用面容 ID、触控 ID 或设备密码，再开启应用锁。",
-                                zhHant: "請先在系統設定中啟用 Face ID、Touch ID 或裝置密碼，再開啟應用程式鎖。",
-                                ja: "アプリロックを有効にする前に、設定で Face ID・Touch ID またはパスコードを設定してください。"
-                            )
-                        )
+                        store.showToast(appLockUnavailableMessage)
                         return
                     }
-                    Task { await store.updateSettings { $0.appLockEnabled = value } }
+                    Task {
+                        guard !store.isAppLocked else { return }
+                        await store.updateSettings { $0.appLockEnabled = value }
+                    }
                 }
             )) {
-                Label(
-                    l10n.t(
-                        en: "Face ID / Touch ID App Lock",
-                        zhHans: "面容 ID / 触控 ID 应用锁",
-                        zhHant: "Face ID / Touch ID 應用程式鎖",
-                        ja: "Face ID / Touch ID アプリロック"
-                    ),
-                    systemImage: "faceid"
-                )
+                Label(appLockTitle, systemImage: ComicPlatform.isMacOS ? "touchid" : "faceid")
             }
 
             Toggle(isOn: Binding(
@@ -1101,6 +1192,7 @@ public struct SettingsView: View {
             }
 
             Button(role: .destructive) {
+                guard !store.isAppLocked else { return }
                 showWipeConfirmation = true
             } label: {
                 Label(
@@ -1203,7 +1295,7 @@ public struct SettingsView: View {
 
                 HStack(spacing: 8) {
                     TextField(placeholder(for: newRuleKind), text: $newRulePattern)
-                        .textInputAutocapitalization(.never)
+                        .comicDisableAutocapitalization()
                         .autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
 
@@ -1296,10 +1388,10 @@ public struct SettingsView: View {
                 .font(.subheadline.weight(.semibold))
                 Text(
                     l10n.t(
-                        en: "EhSwift is an independent, clean-room native SwiftUI + UIKit iOS/iPadOS client licensed under GNU GPL-3.0. Optional Chinese tag translations are downloaded on-device at runtime from EhTagTranslation/Database (CC BY-NC-SA 3.0) and are not bundled.",
-                        zhHans: "EhSwift 是基于 GNU GPL-3.0 协议开源的独立原生 SwiftUI + UIKit iOS/iPadOS 客户端。可选中文标签翻译由设备在运行时从 EhTagTranslation/Database（CC BY-NC-SA 3.0）下载，不内置于安装包中。",
-                        zhHant: "EhSwift 是基於 GNU GPL-3.0 授權條款開源的獨立原生 SwiftUI + UIKit iOS/iPadOS 用戶端。可選中文標籤翻譯由裝置於執行時從 EhTagTranslation/Database（CC BY-NC-SA 3.0）下載，不內建於安裝套件中。",
-                        ja: "EhSwift は GNU GPL-3.0 ライセンスの下で公開される独立したネイティブ SwiftUI + UIKit 製 iOS/iPadOS クライアントです。中国語タグ翻訳は EhTagTranslation/Database（CC BY-NC-SA 3.0）から実行時ダウンロードされ、アプリには同梱されません。"
+                        en: "EhSwift is an independent, clean-room native client for iOS, iPadOS, and macOS, licensed under GNU GPL-3.0. Optional Chinese tag translations are downloaded on-device at runtime from EhTagTranslation/Database (CC BY-NC-SA 3.0) and are not bundled.",
+                        zhHans: "EhSwift 是基于 GNU GPL-3.0 协议开源的独立原生 iOS、iPadOS 和 macOS 客户端。可选中文标签翻译由设备在运行时从 EhTagTranslation/Database（CC BY-NC-SA 3.0）下载，不内置于安装包中。",
+                        zhHant: "EhSwift 是基於 GNU GPL-3.0 授權條款開源的獨立原生 iOS、iPadOS 和 macOS 用戶端。可選中文標籤翻譯由裝置於執行時從 EhTagTranslation/Database（CC BY-NC-SA 3.0）下載，不內建於安裝套件中。",
+                        ja: "EhSwift は GNU GPL-3.0 ライセンスで公開されている、iOS、iPadOS、macOS 向けの独立したネイティブクライアントです。中国語タグ翻訳は EhTagTranslation/Database（CC BY-NC-SA 3.0）から実行時ダウンロードされ、アプリには同梱されません。"
                     )
                 )
                 .font(.caption)
@@ -1311,15 +1403,6 @@ public struct SettingsView: View {
     }
 
     // MARK: - Localization & Formatting Helpers
-
-    private func localizedServiceMode(_ mode: ServiceMode) -> String {
-        switch mode {
-        case .mockSanitized:
-            l10n.t(en: "Mock Mode (Offline Fixtures)", zhHans: "模拟模式（离线示例）", zhHant: "模擬模式（離線範例）", ja: "モックモード（オフライン）")
-        case .authorizedProduction:
-            l10n.t(en: "Live E-Hentai (HTTPS)", zhHans: "E-Hentai 实时模式 (HTTPS)", zhHant: "E-Hentai 即時模式 (HTTPS)", ja: "ライブ E-Hentai (HTTPS)")
-        }
-    }
 
     private func localizedAppearance(_ appearance: AppAppearance) -> String {
         switch appearance {
@@ -1418,6 +1501,7 @@ public struct SettingsView: View {
 
 // MARK: - App Icon Picker (Supports Light / Dark / Tinted Alternate Icons)
 
+#if os(iOS)
 private enum EhAppIconOption: String, CaseIterable, Identifiable {
     case lineTeal
     case lineBlue
@@ -1555,7 +1639,7 @@ private struct AppIconPickerView: View {
             }
         }
         .navigationTitle(l10n.t(en: "App Icon", zhHans: "应用图标", zhHant: "應用程式圖示", ja: "アプリアイコン"))
-        .navigationBarTitleDisplayMode(.inline)
+        .comicInlineNavigationTitle()
         .onAppear {
             selectedIconName = UIApplication.shared.alternateIconName
         }
@@ -1578,3 +1662,4 @@ private struct AppIconPickerView: View {
         }
     }
 }
+#endif

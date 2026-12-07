@@ -64,6 +64,7 @@ public struct L10n: Sendable, Equatable {
         case .favorites: t(en: "Favorites", zhHans: "收藏", zhHant: "收藏", ja: "お気に入り")
         case .history: t(en: "History", zhHans: "历史", zhHant: "歷史", ja: "履歴")
         case .downloads: t(en: "Downloads", zhHans: "下载", zhHant: "下載", ja: "ダウンロード")
+        case .account: t(en: "Account", zhHans: "账号", zhHant: "帳號", ja: "アカウント")
         case .settings: t(en: "Settings", zhHans: "设置", zhHant: "設定", ja: "設定")
         }
     }

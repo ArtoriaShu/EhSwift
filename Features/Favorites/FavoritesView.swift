@@ -33,38 +33,26 @@ public struct FavoritesView: View {
 
     private var l10n: L10n { store.l10n }
 
-    private var isLiveMode: Bool {
-        store.settings.serviceMode == .authorizedProduction
-    }
-
     private var isSignedIn: Bool {
         if case .authorized = store.sessionStatus { return true }
         return false
     }
 
-    private var effectiveScope: FavoritesScope {
-        isLiveMode ? scope : .local
-    }
-
     private var activeCategories: [FavoriteCategory] {
-        if effectiveScope == .cloud, !store.cloudFavoriteCategories.isEmpty {
+        if scope == .cloud, !store.cloudFavoriteCategories.isEmpty {
             return store.cloudFavoriteCategories
         }
         return store.favoriteCategories
     }
 
-    private var allLocalFavoritesInMode: [FavoriteRecord] {
+    private var allLocalFavorites: [FavoriteRecord] {
         store.favorites.values
-            .filter { record in
-                if isLiveMode && record.gallery.token.hasPrefix("mocktok") { return false }
-                if !isLiveMode && !record.gallery.token.hasPrefix("mocktok") { return false }
-                return true
-            }
+            .filter { !$0.gallery.token.hasPrefix("mocktok") }
             .sorted { $0.favoritedAt > $1.favoritedAt }
     }
 
-    private var localFavoritesForActiveMode: [FavoriteRecord] {
-        allLocalFavoritesInMode.filter { record in
+    private var filteredLocalFavorites: [FavoriteRecord] {
+        allLocalFavorites.filter { record in
             if let slot = selectedCategoryIndex, record.categoryIndex != slot {
                 return false
             }
@@ -86,19 +74,19 @@ public struct FavoritesView: View {
     }
 
     private var totalFavoriteCount: Int {
-        if effectiveScope == .cloud {
+        if scope == .cloud {
             let sum = store.cloudFavoriteCounts.values.reduce(0, +)
             if sum > 0 { return sum }
             return store.cloudFavoritesState.value?.count ?? 0
         }
-        return allLocalFavoritesInMode.count
+        return allLocalFavorites.count
     }
 
     private func folderCount(for categoryIndex: Int) -> Int {
-        if effectiveScope == .cloud {
+        if scope == .cloud {
             return store.cloudFavoriteCounts[categoryIndex] ?? 0
         }
-        return allLocalFavoritesInMode.filter { $0.categoryIndex == categoryIndex }.count
+        return allLocalFavorites.filter { $0.categoryIndex == categoryIndex }.count
     }
 
     private func categoryColor(for index: Int?) -> Color {
@@ -125,11 +113,18 @@ public struct FavoritesView: View {
     private var gridColumnsForLayout: [GridItem] {
         switch store.settings.favoritesLayout {
         case .grid2:
+            #if os(macOS)
+            return [GridItem(.adaptive(minimum: 185, maximum: 235), spacing: 16)]
+            #else
             if horizontalSizeClass == .regular && !isSplitMode {
                 return [GridItem(.adaptive(minimum: 170), spacing: 14)]
             }
             return [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+            #endif
         case .grid3:
+            #if os(macOS)
+            return [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 12)]
+            #else
             if horizontalSizeClass == .regular && !isSplitMode {
                 return [GridItem(.adaptive(minimum: 120), spacing: 10)]
             }
@@ -138,6 +133,7 @@ public struct FavoritesView: View {
                 GridItem(.flexible(), spacing: 8),
                 GridItem(.flexible(), spacing: 8)
             ]
+            #endif
         case .detailedList:
             return [GridItem(.flexible())]
         }
@@ -145,19 +141,27 @@ public struct FavoritesView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if isLiveMode {
-                Picker(l10n.t(en: "Favorites Source", zhHans: "收藏来源", zhHant: "收藏來源", ja: "お気に入りソース"), selection: $scope) {
-                    Text(l10n.cloudScope).tag(FavoritesScope.cloud)
-                    Text(l10n.localScope).tag(FavoritesScope.local)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
+            Picker(l10n.t(en: "Favorites Source", zhHans: "收藏来源", zhHant: "收藏來源", ja: "お気に入りソース"), selection: $scope) {
+                Text(l10n.cloudScope).tag(FavoritesScope.cloud)
+                Text(l10n.localScope).tag(FavoritesScope.local)
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            #if os(macOS)
+            if showsFolderBackButton {
+                folderBackButton
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+            }
+            #endif
 
             if showsAlbumBookshelfRoot {
-                if effectiveScope == .cloud && !isSignedIn {
+                if scope == .cloud && !isSignedIn {
                     cloudSignInPlaceholder
                 } else {
                     albumBookshelfContent
@@ -165,7 +169,7 @@ public struct FavoritesView: View {
             } else {
                 compactControlsHeader
 
-                if effectiveScope == .cloud {
+                if scope == .cloud {
                     cloudFavoritesContent
                 } else {
                     localFavoritesContent
@@ -177,18 +181,18 @@ public struct FavoritesView: View {
             }
         }
         .navigationTitle(
-            isInsideBookshelfFolder && store.settings.favoritesViewStyle == .albumBookshelf
+            showsFolderBackButton
                 ? categoryDisplayName(for: selectedCategoryIndex)
                 : l10n.tabTitle(.favorites)
         )
         .searchable(
             text: $searchText,
-            prompt: effectiveScope == .cloud
+            prompt: scope == .cloud
                 ? l10n.t(en: "Search cloud favorites", zhHans: "搜索云端收藏", zhHant: "搜尋雲端收藏", ja: "クラウドお気に入りを検索")
                 : l10n.t(en: "Search favorites or notes", zhHans: "搜索收藏标题、标签或备注", zhHant: "搜尋收藏標題、標籤或備註", ja: "タイトル・タグ・メモを検索")
         )
         .onSubmit(of: .search) {
-            if effectiveScope == .cloud {
+            if scope == .cloud {
                 if showsAlbumBookshelfRoot { isInsideBookshelfFolder = true }
                 Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
             } else if !searchText.isEmpty && showsAlbumBookshelfRoot {
@@ -196,39 +200,32 @@ public struct FavoritesView: View {
             }
         }
         .onChange(of: searchText) { _, newValue in
-            if !newValue.isEmpty && effectiveScope == .local && showsAlbumBookshelfRoot {
+            if !newValue.isEmpty && scope == .local && showsAlbumBookshelfRoot {
                 isInsideBookshelfFolder = true
             }
-            if newValue.isEmpty && effectiveScope == .cloud && isSignedIn {
+            if newValue.isEmpty && scope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: "", reset: true) }
             }
         }
         .onChange(of: selectedCategoryIndex) { _, newSlot in
             selectedIDs.removeAll()
             isSelecting = false
-            if effectiveScope == .cloud && isSignedIn {
+            if scope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: newSlot, query: searchText, reset: true) }
             }
         }
         .onChange(of: store.sessionStatus) { _, _ in
             selectedIDs.removeAll()
             isSelecting = false
-            if effectiveScope == .cloud && isSignedIn {
+            if scope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
             }
         }
         .onChange(of: scope) { _, newScope in
             isSelecting = false
             selectedIDs.removeAll()
-            if newScope == .cloud && isLiveMode && isSignedIn {
+            if newScope == .cloud && isSignedIn {
                 Task { await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true) }
-            }
-        }
-        .onChange(of: store.settings.serviceMode) { _, _ in
-            selectedCategoryIndex = nil
-            isInsideBookshelfFolder = false
-            if isLiveMode && isSignedIn && scope == .cloud {
-                Task { await store.loadCloudFavorites(categoryIndex: nil, query: searchText, reset: true) }
             }
         }
         .onChange(of: store.settings.favoritesViewStyle) { _, newStyle in
@@ -237,30 +234,22 @@ public struct FavoritesView: View {
             }
         }
         .task {
-            if isLiveMode && isSignedIn && scope == .cloud {
+            if isSignedIn && scope == .cloud {
                 if case .idle = store.cloudFavoritesState {
                     await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true)
                 }
             }
         }
         .toolbar {
-            if isInsideBookshelfFolder && store.settings.favoritesViewStyle == .albumBookshelf {
+            #if os(iOS)
+            if showsFolderBackButton {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        ComicHaptics.selection()
-                        isSelecting = false
-                        selectedIDs.removeAll()
-                        isInsideBookshelfFolder = false
-                    } label: {
-                        Label(
-                            l10n.t(en: "Folders", zhHans: "收藏夹", zhHant: "收藏夾", ja: "フォルダー"),
-                            systemImage: "chevron.left"
-                        )
-                    }
+                    folderBackButton
                 }
             }
+            #endif
 
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .comicTopBarTrailing) {
                 Menu {
                     Section(l10n.t(en: "Browse Style", zhHans: "收藏夹呈现方式", zhHant: "收藏夾呈現方式", ja: "表示スタイル")) {
                         Picker(
@@ -296,7 +285,7 @@ public struct FavoritesView: View {
                         }
                     }
 
-                    if effectiveScope == .cloud && isSignedIn {
+                    if scope == .cloud && isSignedIn {
                         Section(l10n.t(en: "Cloud Sort & Sync", zhHans: "云端排序与刷新", zhHant: "雲端排序與重新整理", ja: "クラウド並び替え")) {
                             Picker(
                                 l10n.t(en: "Sort Order", zhHans: "排序方式", zhHant: "排序方式", ja: "並び替え"),
@@ -330,18 +319,28 @@ public struct FavoritesView: View {
                         isSelecting.toggle()
                         if !isSelecting { selectedIDs.removeAll() }
                     }
-                    .disabled(effectiveScope == .cloud ? !isSignedIn : (localFavoritesForActiveMode.isEmpty && !isSelecting))
+                    .disabled(scope == .cloud ? !isSignedIn : (filteredLocalFavorites.isEmpty && !isSelecting))
                 }
             }
         }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showFolderPickerSheet = false
+            showWebSignIn = false
+            showMoveSheet = false
+        }
         .sheet(isPresented: $showFolderPickerSheet) {
             folderPickerDrawerSheet
+                #if os(iOS)
                 .presentationDetents([.medium, .large])
                 .presentationCornerRadius(28)
+                #endif
         }
         .sheet(isPresented: $showWebSignIn) {
             AccountWebSignInSheet(initialTargetHost: store.activeLiveHost, l10n: l10n) { memberID, passHash, igneous, chosenHost in
+                guard showWebSignIn, !store.isAppLocked else { return }
                 Task {
+                    guard !store.isAppLocked else { return }
                     _ = await store.saveLiveEHSession(
                         memberID: memberID,
                         passHash: passHash,
@@ -349,6 +348,7 @@ public struct FavoritesView: View {
                         username: "Member \(memberID)",
                         host: chosenHost
                     )
+                    guard !store.isAppLocked else { return }
                     await store.loadCloudFavorites(categoryIndex: selectedCategoryIndex, query: searchText, reset: true)
                 }
             }
@@ -365,7 +365,7 @@ public struct FavoritesView: View {
             ForEach(activeCategories) { cat in
                 Button(l10n.favoriteCategoryDisplayName(cat)) {
                     let ids = selectedIDs
-                    let isCloud = effectiveScope == .cloud
+                    let isCloud = scope == .cloud
                     let activeCat = selectedCategoryIndex
                     let activeQ = searchText
                     Task {
@@ -424,7 +424,7 @@ public struct FavoritesView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
@@ -451,7 +451,7 @@ public struct FavoritesView: View {
                         .foregroundStyle(active ? Color.accentColor : Color.secondary)
                         .frame(width: 32, height: 30)
                         .background(
-                            active ? Color(uiColor: .secondarySystemGroupedBackground) : Color.clear,
+                            active ? Color.comicSecondarySystemGroupedBackground : Color.clear,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                 }
@@ -460,16 +460,45 @@ public struct FavoritesView: View {
             }
         }
         .padding(3)
-        .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.comicTertiarySystemFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - 10-Folder Quick Picker Drawer Sheet (Scheme A)
 
+    private var showsFolderBackButton: Bool {
+        isInsideBookshelfFolder && store.settings.favoritesViewStyle == .albumBookshelf
+    }
+
+    private var folderBackButton: some View {
+        Button {
+            ComicHaptics.selection()
+            isSelecting = false
+            selectedIDs.removeAll()
+            isInsideBookshelfFolder = false
+        } label: {
+            Label(
+                l10n.t(en: "Folders", zhHans: "收藏夹", zhHant: "收藏夾", ja: "フォルダー"),
+                systemImage: "chevron.left"
+            )
+        }
+    }
+
+    private var folderPickerColumns: [GridItem] {
+        #if os(macOS)
+        [GridItem(.flexible())]
+        #else
+        [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        #endif
+    }
+
     private var folderPickerDrawerSheet: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Favorite Folders", zhHans: "选择收藏夹（共 \(activeCategories.count) 组）", zhHant: "選擇收藏夾（共 \(activeCategories.count) 組）", ja: "お気に入りフォルダー")
+        ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Button {
+                        guard !store.isAppLocked else { return }
                         ComicHaptics.selection()
                         selectedCategoryIndex = nil
                         showFolderPickerSheet = false
@@ -496,7 +525,7 @@ public struct FavoritesView: View {
                         .background(
                             selectedCategoryIndex == nil
                                 ? Color.accentColor.opacity(0.12)
-                                : Color(uiColor: .secondarySystemGroupedBackground),
+                                : Color.comicSecondarySystemGroupedBackground,
                             in: RoundedRectangle(cornerRadius: 13, style: .continuous)
                         )
                         .overlay(
@@ -506,11 +535,12 @@ public struct FavoritesView: View {
                     }
                     .buttonStyle(.plain)
 
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                    LazyVGrid(columns: folderPickerColumns, spacing: 10) {
                         ForEach(activeCategories) { cat in
                             let selected = selectedCategoryIndex == cat.index
                             let count = folderCount(for: cat.index)
                             Button {
+                                guard !store.isAppLocked else { return }
                                 ComicHaptics.selection()
                                 selectedCategoryIndex = cat.index
                                 showFolderPickerSheet = false
@@ -540,7 +570,7 @@ public struct FavoritesView: View {
                                 .background(
                                     selected
                                         ? Color.accentColor.opacity(0.12)
-                                        : Color(uiColor: .secondarySystemGroupedBackground),
+                                        : Color.comicSecondarySystemGroupedBackground,
                                     in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 )
                                 .overlay(
@@ -554,14 +584,11 @@ public struct FavoritesView: View {
                 }
                 .padding(16)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle(l10n.t(en: "Favorite Folders", zhHans: "选择收藏夹（共 \(activeCategories.count) 组）", zhHant: "選擇收藏夾（共 \(activeCategories.count) 組）", ja: "お気に入りフォルダー"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.done) { showFolderPickerSheet = false }
-                }
-            }
+            .background(Color.comicSystemGroupedBackground)
+        } trailingFooter: {
+            Button(l10n.done) { showFolderPickerSheet = false }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
         }
     }
 
@@ -603,7 +630,7 @@ public struct FavoritesView: View {
                             .foregroundStyle(.tertiary)
                     }
                     .padding(14)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
@@ -612,9 +639,15 @@ public struct FavoritesView: View {
                 .buttonStyle(.plain)
 
                 LazyVGrid(
-                    columns: horizontalSizeClass == .regular && !isSplitMode
-                        ? [GridItem(.adaptive(minimum: 180), spacing: 14)]
-                        : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                    columns: {
+                        #if os(macOS)
+                        return [GridItem(.adaptive(minimum: 200, maximum: 260), spacing: 14)]
+                        #else
+                        return horizontalSizeClass == .regular && !isSplitMode
+                            ? [GridItem(.adaptive(minimum: 180), spacing: 14)]
+                            : [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+                        #endif
+                    }(),
                     spacing: 12
                 ) {
                     ForEach(activeCategories) { cat in
@@ -627,7 +660,7 @@ public struct FavoritesView: View {
             .padding(.bottom, 24)
         }
         .refreshable {
-            if effectiveScope == .cloud && isSignedIn {
+            if scope == .cloud && isSignedIn {
                 await store.loadCloudFavorites(categoryIndex: nil, query: searchText, reset: true)
             }
         }
@@ -636,8 +669,8 @@ public struct FavoritesView: View {
     private func albumFolderCard(_ cat: FavoriteCategory) -> some View {
         let count = folderCount(for: cat.index)
         let color = Color.favoriteSlotColor(cat.colorToken)
-        let sampleGalleries: [GallerySummary] = if effectiveScope == .local {
-            allLocalFavoritesInMode.filter { $0.categoryIndex == cat.index }.prefix(4).map(\.gallery)
+        let sampleGalleries: [GallerySummary] = if scope == .local {
+            allLocalFavorites.filter { $0.categoryIndex == cat.index }.prefix(4).map(\.gallery)
         } else {
             (store.cloudFavoritesState.value ?? [])
                 .filter { $0.initialFavoriteCategory == cat.index }
@@ -671,7 +704,7 @@ public struct FavoritesView: View {
                 .padding(.horizontal, 2)
             }
             .padding(9)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
@@ -742,7 +775,8 @@ public struct FavoritesView: View {
                 ja: "サインインしてクラウドお気に入りを読み込むか、上の「ローカル」に切り替えてください。"
             ))
         } actions: {
-            Button(l10n.t(en: "Sign In via Web", zhHans: "网页登录", zhHant: "網頁登入", ja: "Web でサインイン")) {
+            Button(l10n.t(en: "Sign In with Browser", zhHans: "使用浏览器登录", zhHant: "使用瀏覽器登入", ja: "ブラウザでサインイン")) {
+                guard !store.isAppLocked else { return }
                 showWebSignIn = true
             }
             .buttonStyle(.borderedProminent)
@@ -828,7 +862,7 @@ public struct FavoritesView: View {
 
     @ViewBuilder
     private var localFavoritesContent: some View {
-        if localFavoritesForActiveMode.isEmpty {
+        if filteredLocalFavorites.isEmpty {
             ContentUnavailableView(
                 l10n.t(en: "No Local Favorites", zhHans: "暂无本地收藏", zhHant: "暫無本地收藏", ja: "ローカルお気に入りなし"),
                 systemImage: "heart",
@@ -848,7 +882,7 @@ public struct FavoritesView: View {
             )
         } else {
             favoritesCollectionScroll(
-                items: localFavoritesForActiveMode.map { ($0.gallery, $0.categoryIndex, $0.note) },
+                items: filteredLocalFavorites.map { ($0.gallery, $0.categoryIndex, $0.note) },
                 isCloud: false
             )
         }
@@ -1046,7 +1080,7 @@ public struct FavoritesView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .background(Color.comicTertiarySystemFill, in: Capsule())
                         .foregroundStyle(.primary)
                     } else {
                         Text(l10n.categoryTitle(gallery.category))
@@ -1088,7 +1122,7 @@ public struct FavoritesView: View {
             }
         }
         .padding(11)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(isPicked ? Color.accentColor : Color.primary.opacity(0.06), lineWidth: isPicked ? 1.5 : 0.5)
@@ -1179,7 +1213,7 @@ public struct FavoritesView: View {
 
             Button(l10n.t(en: "Remove (\(selectedIDs.count))", zhHans: "移除 (\(selectedIDs.count))", zhHant: "移除 (\(selectedIDs.count))", ja: "削除 (\(selectedIDs.count))"), role: .destructive) {
                 let ids = selectedIDs
-                let isCloud = effectiveScope == .cloud
+                let isCloud = scope == .cloud
                 let activeCat = selectedCategoryIndex
                 let activeQ = searchText
                 Task {

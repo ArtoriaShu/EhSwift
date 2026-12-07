@@ -1,6 +1,10 @@
 import ComicCore
 import SwiftUI
+#if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 // MARK: - Semantic Motion Tokens (Zero Magic Numbers Across Features)
 
@@ -39,26 +43,42 @@ public enum ComicMotion {
 public enum ComicHaptics {
     @MainActor
     public static func selection() {
+        #if os(iOS)
         let generator = UISelectionFeedbackGenerator()
         generator.selectionChanged()
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
+        #endif
     }
 
     @MainActor
     public static func success() {
+        #if os(iOS)
         let generator = UINotificationFeedbackGenerator()
         generator.notificationOccurred(.success)
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
     }
 
     @MainActor
     public static func warning() {
+        #if os(iOS)
         let generator = UINotificationFeedbackGenerator()
         generator.notificationOccurred(.warning)
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
     }
 
     @MainActor
     public static func lightImpact() {
+        #if os(iOS)
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
+        #elseif os(macOS)
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        #endif
     }
 }
 
@@ -72,9 +92,9 @@ public struct ComicGlassChromeModifier<S: InsettableShape>: ViewModifier {
     public func body(content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.97), in: shape)
-                .overlay(shape.strokeBorder(Color(uiColor: .separator), lineWidth: 0.75))
-        } else if #available(iOS 26.0, *) {
+                .background(Color.comicSecondarySystemGroupedBackground.opacity(0.97), in: shape)
+                .overlay(shape.strokeBorder(Color.comicSeparator, lineWidth: 0.75))
+        } else if #available(iOS 26.0, macOS 26.0, *) {
             content
                 .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         } else {
@@ -95,11 +115,15 @@ public extension View {
 
     @ViewBuilder
     func comicTabBarMinimizeOnScroll() -> some View {
+        #if os(iOS)
         if #available(iOS 26.0, *) {
             self.tabBarMinimizeBehavior(.onScrollDown)
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 
     @ViewBuilder
@@ -108,11 +132,15 @@ public extension View {
         in namespace: Namespace.ID,
         isEnabled: Bool
     ) -> some View {
+        #if os(iOS)
         if isEnabled {
             self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
         } else {
             self
         }
+        #else
+        self
+        #endif
     }
 }
 
@@ -335,6 +363,7 @@ private actor PreviewSpriteSheetLoader {
     private var inFlight: [URL: Task<CGImage?, Never>] = [:]
 
     init() {
+        #if os(iOS)
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -342,6 +371,7 @@ private actor PreviewSpriteSheetLoader {
         ) { _ in
             Task { await PreviewSpriteSheetLoader.shared.clearAll() }
         }
+        #endif
     }
 
     func clearAll() {
@@ -364,8 +394,7 @@ private actor PreviewSpriteSheetLoader {
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
-                  let uiImage = UIImage(data: data),
-                  let cg = uiImage.cgImage else {
+                  let cg = ComicPlatform.decodeCGImage(from: data) else {
                 return nil
             }
             return cg
@@ -398,7 +427,7 @@ public struct EHPreviewThumbnailView: View {
     let pageIndex: Int
     let thumbnail: GalleryPreviewThumbnail?
 
-    @State private var renderedImage: UIImage?
+    @State private var renderedImage: CGImage?
 
     public init(
         gallery: GallerySummary,
@@ -414,7 +443,7 @@ public struct EHPreviewThumbnailView: View {
         GeometryReader { proxy in
             ZStack {
                 if let renderedImage {
-                    Image(uiImage: renderedImage)
+                    Image(decorative: renderedImage, scale: 1.0)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
                         .frame(width: proxy.size.width, height: proxy.size.height)
@@ -443,11 +472,11 @@ public struct EHPreviewThumbnailView: View {
                 )
                 if let cropped = cg.cropping(to: rect) {
                     guard !Task.isCancelled else { return }
-                    renderedImage = UIImage(cgImage: cropped)
+                    renderedImage = cropped
                     return
                 }
             }
-            renderedImage = UIImage(cgImage: cg)
+            renderedImage = cg
         }
     }
 }

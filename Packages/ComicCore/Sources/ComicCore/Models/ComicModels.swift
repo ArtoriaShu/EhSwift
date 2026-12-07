@@ -1271,7 +1271,7 @@ public enum SessionStatus: Codable, Sendable, Equatable {
 }
 
 public struct AppSettings: Codable, Sendable, Equatable {
-    public var serviceMode: ServiceMode = .mockSanitized
+    public var serviceMode: ServiceMode = .authorizedProduction
     public var language: AppLanguage = .system
     public var appearance: AppAppearance = .system
     public var browseDensity: BrowseDensity = .compactGrid

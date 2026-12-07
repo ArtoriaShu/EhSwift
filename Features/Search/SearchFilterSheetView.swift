@@ -137,8 +137,40 @@ public struct SearchFilterSheetView: View {
         seekDate = store.searchFilter.seekBeforeDate ?? Date()
     }
 
+    private func resetFilters() {
+        ComicHaptics.selection()
+        draftFilter = SearchFilter()
+        minPagesText = ""
+        maxPagesText = ""
+        useDateSeek = false
+    }
+
+    private func applyFilters() {
+        let finalFilter = computedFilter
+        let requiresServerSearch = finalFilter.includeExpunged || finalFilter.onlyWithTorrents
+        store.searchFilter = finalFilter
+        if isFixedFeedSource && (filterScope == .fullCatalog || requiresServerSearch) {
+            store.feedSource = .latest
+        }
+        dismiss()
+        Task { await store.loadBrowse(reset: true) }
+    }
+
+    private var categoryColumns: [GridItem] {
+        [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+    }
+
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Search & Filters", zhHans: "搜索与筛选", zhHant: "搜尋與篩選", ja: "検索とフィルター"),
+            minWidth: 560,
+            idealWidth: 640,
+            minHeight: 560,
+            idealHeight: 720
+        ) {
             Form {
                 if let error = validationError {
                     Section {
@@ -172,6 +204,7 @@ public struct SearchFilterSheetView: View {
                             ).tag(FilterScope.fullCatalog)
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                     } header: {
                         Text(l10n.t(en: "Filter Scope", zhHans: "筛选范围", zhHant: "篩選範圍", ja: "フィルター範囲"))
                     } footer: {
@@ -194,10 +227,14 @@ public struct SearchFilterSheetView: View {
                 }
 
                 Section(l10n.t(en: "Keyword & Tags", zhHans: "关键词与标签", zhHant: "關鍵字與標籤", ja: "キーワード・タグ")) {
-                    HStack {
-                        TextField(l10n.searchPrompt, text: $draftFilter.keyword)
-                            .textInputAutocapitalization(.never)
+                    HStack(spacing: 8) {
+                        TextField("", text: $draftFilter.keyword, prompt: Text(l10n.searchPrompt))
+                            .labelsHidden()
+                            .comicDisableAutocapitalization()
                             .autocorrectionDisabled()
+                            #if os(macOS)
+                            .textFieldStyle(.roundedBorder)
+                            #endif
                         if !draftFilter.keyword.isEmpty {
                             Button {
                                 draftFilter.keyword = ""
@@ -206,12 +243,13 @@ public struct SearchFilterSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel(l10n.clear)
                         }
                     }
                 }
 
                 Section {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: categoryColumns, spacing: 10) {
                         ForEach(GalleryCategory.allCases) { category in
                             let isIncluded = draftFilter.includedCategories.contains(category)
                             let accent = Color.categoryAccent(for: category)
@@ -224,28 +262,30 @@ public struct SearchFilterSheetView: View {
                                     draftFilter.includedCategories.insert(category)
                                 }
                             } label: {
-                                HStack(spacing: 5) {
+                                HStack(spacing: 7) {
                                     Image(systemName: isIncluded ? "checkmark.circle.fill" : "circle")
-                                        .font(.caption2.weight(.semibold))
+                                        .font(.subheadline.weight(.semibold))
                                     Text(title)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.85)
+                                    Spacer(minLength: 0)
                                 }
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .padding(.horizontal, 8)
+                                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                .padding(.horizontal, 12)
                                 .foregroundStyle(isIncluded ? accent : .secondary)
                                 .background(
-                                    isIncluded ? accent.opacity(0.18) : Color(uiColor: .tertiarySystemFill),
+                                    isIncluded ? accent.opacity(0.18) : Color.comicTertiarySystemFill,
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule().strokeBorder(
-                                        isIncluded ? accent.opacity(0.5) : Color(uiColor: .separator).opacity(0.35),
-                                        lineWidth: 1
+                                        isIncluded ? accent.opacity(0.65) : Color.comicSeparator.opacity(0.45),
+                                        lineWidth: isIncluded ? 1.25 : 1
                                     )
                                 )
-                                .opacity(isIncluded ? 1.0 : 0.65)
+                                .opacity(isIncluded ? 1.0 : 0.78)
+                                .contentShape(Capsule())
                             }
                             .buttonStyle(.borderless)
                             .contextMenu {
@@ -301,30 +341,39 @@ public struct SearchFilterSheetView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
 
                     Text(categorySelectionSummary)
                         .font(.caption)
                         .foregroundStyle(draftFilter.includedCategories.isEmpty ? .red : .secondary)
 
-                    HStack(spacing: 14) {
+                    HStack(spacing: 8) {
                         Button(l10n.t(en: "Select All", zhHans: "全选", zhHant: "全選", ja: "すべて選択")) {
                             ComicHaptics.selection()
                             draftFilter.includedCategories = Set(GalleryCategory.allCases)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
 
                         Button(l10n.t(en: "Invert", zhHans: "反选", zhHant: "反選", ja: "選択を反転")) {
                             ComicHaptics.selection()
                             let inverted = Set(GalleryCategory.allCases).subtracting(draftFilter.includedCategories)
                             draftFilter.includedCategories = inverted
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
 
-                        Spacer()
+                        Spacer(minLength: 8)
+
                         Text("f_cats=\(GalleryCategory.excludedMask(for: draftFilter.includedCategories))")
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.comicTertiarySystemFill, in: Capsule())
                     }
                 } header: {
                     Text(l10n.t(en: "Categories (Tap to Toggle · Hold for Solo)", zhHans: "分类筛选（轻点开关 · 长按仅看）", zhHant: "分類篩選（輕點開關 · 長按僅看）", ja: "カテゴリ（タップで切替・長押しで単独）"))
@@ -351,25 +400,53 @@ public struct SearchFilterSheetView: View {
                 }
 
                 Section(l10n.t(en: "Rating & Page Count", zhHans: "评分与页数", zhHant: "評分與頁數", ja: "評価とページ数")) {
-                    Stepper(
-                        l10n.t(
-                            en: "Minimum Rating: \(draftFilter.minRating)+ ★",
-                            zhHans: "最低评分：\(draftFilter.minRating)+ ★",
-                            zhHant: "最低評分：\(draftFilter.minRating)+ ★",
-                            ja: "最低評価：\(draftFilter.minRating)+ ★"
-                        ),
-                        value: $draftFilter.minRating,
-                        in: 1...5
-                    )
+                    Stepper(value: $draftFilter.minRating, in: 1...5) {
+                        LabeledContent(
+                            l10n.t(en: "Minimum Rating", zhHans: "最低评分", zhHant: "最低評分", ja: "最低評価"),
+                            value: "\(draftFilter.minRating)+ ★"
+                        )
+                    }
 
-                    HStack {
+                    #if os(macOS)
+                    LabeledContent(l10n.t(en: "Page Count", zhHans: "页数范围", zhHant: "頁數範圍", ja: "ページ数")) {
+                        HStack(spacing: 8) {
+                            TextField(
+                                "",
+                                text: $minPagesText,
+                                prompt: Text(l10n.t(en: "Min Pages", zhHans: "最少页数", zhHant: "最少頁數", ja: "最小"))
+                            )
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 96)
+
+                            Text(l10n.t(en: "to", zhHans: "至", zhHant: "至", ja: "〜"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            TextField(
+                                "",
+                                text: $maxPagesText,
+                                prompt: Text(l10n.t(en: "Max Pages", zhHans: "最多页数", zhHant: "最多頁數", ja: "最大"))
+                            )
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 96)
+                        }
+                    }
+                    #else
+                    HStack(spacing: 10) {
                         TextField(l10n.t(en: "Min Pages", zhHans: "最少页数", zhHant: "最少頁數", ja: "最小ページ"), text: $minPagesText)
-                            .keyboardType(.numberPad)
+                            .comicKeyboardTypeNumbers()
+                            .frame(maxWidth: .infinity)
                         Text(l10n.t(en: "to", zhHans: "至", zhHant: "至", ja: "〜"))
                             .foregroundStyle(.secondary)
                         TextField(l10n.t(en: "Max Pages", zhHans: "最多页数", zhHant: "最多頁數", ja: "最大ページ"), text: $maxPagesText)
-                            .keyboardType(.numberPad)
+                            .comicKeyboardTypeNumbers()
+                            .frame(maxWidth: .infinity)
                     }
+                    #endif
                 }
 
                 Section(l10n.t(en: "Jump by Published Date", zhHans: "按发布日期跳转", zhHant: "按發布日期跳轉", ja: "投稿日で絞り込み")) {
@@ -434,6 +511,7 @@ public struct SearchFilterSheetView: View {
                     }
                 }
 
+                #if os(iOS)
                 Section {
                     Button {
                         showSavePrompt = true
@@ -446,69 +524,91 @@ public struct SearchFilterSheetView: View {
                     .disabled(validationError != nil)
 
                     Button(l10n.t(en: "Reset to Defaults", zhHans: "恢复默认设置", zhHant: "恢復預設設定", ja: "デフォルトに戻す"), role: .destructive) {
-                        ComicHaptics.selection()
-                        draftFilter = SearchFilter()
-                        minPagesText = ""
-                        maxPagesText = ""
-                        useDateSeek = false
+                        resetFilters()
                     }
                 }
+                #endif
             }
-            .navigationTitle(l10n.t(en: "Search & Filters", zhHans: "搜索与筛选", zhHant: "搜尋與篩選", ja: "検索とフィルター"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(l10n.cancel) { dismiss() }
+            .comicGroupedFormStyle()
+        } leadingFooter: {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                Button(l10n.t(en: "Reset", zhHans: "重置", zhHant: "重設", ja: "リセット"), role: .destructive) {
+                    resetFilters()
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.apply) {
-                        let finalFilter = computedFilter
-                        let requiresServerSearch = finalFilter.includeExpunged || finalFilter.onlyWithTorrents
-                        store.searchFilter = finalFilter
-                        if isFixedFeedSource && (filterScope == .fullCatalog || requiresServerSearch) {
-                            store.feedSource = .latest
-                        }
-                        dismiss()
-                        Task { await store.loadBrowse(reset: true) }
-                    }
-                    .fontWeight(.semibold)
-                    .disabled(validationError != nil)
-                }
-            }
-            .onAppear {
-                syncDraftFromStore()
-            }
-            .onChange(of: draftFilter.includeExpunged) { _, newValue in
-                if newValue && isFixedFeedSource { filterScope = .fullCatalog }
-            }
-            .onChange(of: draftFilter.onlyWithTorrents) { _, newValue in
-                if newValue && isFixedFeedSource { filterScope = .fullCatalog }
-            }
-            .alert(
-                l10n.t(en: "Save Quick Search", zhHans: "保存快捷搜索", zhHant: "儲存快捷搜尋", ja: "クイック検索を保存"),
-                isPresented: $showSavePrompt
-            ) {
-                TextField(l10n.t(en: "Preset name", zhHans: "预设名称", zhHant: "預設名稱", ja: "プリセット名"), text: $quickSearchName)
-                Button(l10n.cancel, role: .cancel) {}
-                Button(l10n.save) {
-                    let filterToSave = computedFilter
-                    let presetName = quickSearchName
-                    let targetScope: FeedSource = (isFixedFeedSource && filterScope == .fullCatalog) ? .latest : store.feedSource
-                    quickSearchName = ""
-                    Task {
-                        await store.saveCurrentAsQuickSearch(name: presetName, filter: filterToSave, feedSource: targetScope)
-                    }
-                }
-            } message: {
-                Text(
-                    l10n.t(
-                        en: "Save the active keyword, category mask, rating, and page bounds for one-tap reuse.",
-                        zhHans: "保存当前的关键词、分类、评分与页数筛选条件，方便一键复用。",
-                        zhHant: "儲存目前的關鍵字、分類、評分與頁數篩選條件，方便一鍵重複使用。",
-                        ja: "現在のキーワード・カテゴリ・評価・ページ条件を保存してワンタップで再利用できます。"
+
+                Button {
+                    showSavePrompt = true
+                } label: {
+                    Label(
+                        l10n.t(en: "Save as Quick Search", zhHans: "保存为快捷搜索", zhHant: "儲存為快捷搜尋", ja: "クイック検索に保存"),
+                        systemImage: "bookmark.fill"
                     )
-                )
+                }
+                .disabled(validationError != nil)
             }
+            #else
+            Button(l10n.cancel) { dismiss() }
+            #endif
+        } trailingFooter: {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                Button(l10n.cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+
+                Button(l10n.apply) {
+                    applyFilters()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(validationError != nil)
+            }
+            #else
+            Button(l10n.apply) {
+                applyFilters()
+            }
+            .fontWeight(.semibold)
+            .disabled(validationError != nil)
+            #endif
+        }
+        .onAppear {
+            syncDraftFromStore()
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            showSavePrompt = false
+            dismiss()
+        }
+        .onChange(of: draftFilter.includeExpunged) { _, newValue in
+            if newValue && isFixedFeedSource { filterScope = .fullCatalog }
+        }
+        .onChange(of: draftFilter.onlyWithTorrents) { _, newValue in
+            if newValue && isFixedFeedSource { filterScope = .fullCatalog }
+        }
+        .alert(
+            l10n.t(en: "Save Quick Search", zhHans: "保存快捷搜索", zhHant: "儲存快捷搜尋", ja: "クイック検索を保存"),
+            isPresented: $showSavePrompt
+        ) {
+            TextField(l10n.t(en: "Preset name", zhHans: "预设名称", zhHant: "預設名稱", ja: "プリセット名"), text: $quickSearchName)
+            Button(l10n.cancel, role: .cancel) {}
+            Button(l10n.save) {
+                let filterToSave = computedFilter
+                let presetName = quickSearchName
+                let targetScope: FeedSource = (isFixedFeedSource && filterScope == .fullCatalog) ? .latest : store.feedSource
+                quickSearchName = ""
+                Task {
+                    await store.saveCurrentAsQuickSearch(name: presetName, filter: filterToSave, feedSource: targetScope)
+                }
+            }
+        } message: {
+            Text(
+                l10n.t(
+                    en: "Save the active keyword, category mask, rating, and page bounds for one-tap reuse.",
+                    zhHans: "保存当前的关键词、分类、评分与页数筛选条件，方便一键复用。",
+                    zhHant: "儲存目前的關鍵字、分類、評分與頁數篩選條件，方便一鍵重複使用。",
+                    ja: "現在のキーワード・カテゴリ・評価・ページ条件を保存してワンタップで再利用できます。"
+                )
+            )
         }
     }
 }

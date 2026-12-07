@@ -1102,6 +1102,94 @@ struct EHLiveServiceTests {
         let asset = try await service.fetchPageAsset(galleryID: first.id, pageIndex: 0)
         #expect(asset.byteCount > 1024)
     }
+
+    @Test("Watched feed syncs sk cookie from uconfig.php (ignoring nw=1) and parses href-before-id next links")
+    func watchedFeedSyncsSettingsKeyCookie() async throws {
+        // Verify href-before-id next cursor parsing
+        let reversedNextHTML = #"<a href="https://e-hentai.org/watched?f_cats=0&amp;next=777123" id="unext">Next</a>"#
+        #expect(EHHTMLParser.parseCatalog(html: reversedNextHTML).nextCursor == "777123")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.protocolClasses = [WatchedSettingsKeyFixtureURLProtocol.self]
+        let session = URLSession(configuration: config)
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watched-sk-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let service = EHLiveService(
+            credentialStore: InMemoryCredentialStore(),
+            session: session,
+            pageCache: EHPageCache(directoryURL: cacheDir)
+        )
+        try await service.saveSession(
+            EHSessionCredentials(memberID: "42", passHash: "validhash", username: "tester", host: "e-hentai.org")
+        )
+
+        let page = try await service.fetchGalleries(
+            source: .watched,
+            filter: SearchFilter(),
+            toplistTimeframe: .allTime,
+            cursor: nil,
+            pageSize: 10,
+            blockRules: []
+        )
+        #expect(page.hasNoWatchedTags == false)
+        #expect(page.items.count == 1)
+        #expect(page.items.first?.id == "501")
+    }
+}
+
+private final class WatchedSettingsKeyFixtureURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "e-hentai.org" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
+        // Never allow nw=1 to be captured or forwarded
+        guard !cookie.contains("nw=1") else {
+            client?.urlProtocol(self, didFailWithError: URLError(.userAuthenticationRequired))
+            return
+        }
+
+        var headers: [String: String] = ["Content-Type": "text/html"]
+        let html: String
+        switch url.path {
+        case "/uconfig.php":
+            headers["Set-Cookie"] = "sk=abcd1234efgh5678; path=/; domain=.e-hentai.org; secure, nw=1; path=/; domain=.e-hentai.org"
+            html = "<h1>Settings</h1>"
+        case "/watched":
+            if cookie.contains("sk=abcd1234efgh5678") {
+                html = """
+                <table class="itg gltc"><tr>
+                  <td><div class="cn ct2">Doujinshi</div></td>
+                  <td><img data-src="https://ehgt.org/w/01/watched.webp" /></td>
+                  <td><a href="https://e-hentai.org/g/501/abcdef0123/"><div class="glink">Watched Gallery</div></a></td>
+                </tr></table>
+                """
+            } else {
+                html = """
+                <div class="searchwarn"><p>You do not have any watched tags. <a href="/mytags">My Tags</a></p></div>
+                <p>No hits found</p>
+                """
+            }
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(html.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class AccountFixtureURLProtocol: URLProtocol, @unchecked Sendable {

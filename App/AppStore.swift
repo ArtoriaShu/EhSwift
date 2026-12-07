@@ -12,6 +12,7 @@ public enum RootDestination: String, CaseIterable, Hashable, Identifiable {
     case favorites = "Favorites"
     case history = "History"
     case downloads = "Downloads"
+    case account = "Account"
     case settings = "Settings"
 
     public var id: String { rawValue }
@@ -22,20 +23,66 @@ public enum RootDestination: String, CaseIterable, Hashable, Identifiable {
         case .favorites: "heart"
         case .history: "clock.arrow.circlepath"
         case .downloads: "arrow.down.circle"
+        case .account: "person.crop.circle"
         case .settings: "gearshape"
         }
     }
 }
 
-public struct ReaderSessionRequest: Identifiable, Hashable {
+public struct ReaderSessionRequest: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let gallery: GallerySummary
     public let startPageIndex: Int
+    public let isExplicitStartPage: Bool
 
-    public init(gallery: GallerySummary, startPageIndex: Int) {
+    public init(gallery: GallerySummary, startPageIndex: Int, isExplicitStartPage: Bool = false) {
         self.id = "\(gallery.id)-\(startPageIndex)"
         self.gallery = gallery
         self.startPageIndex = max(0, min(startPageIndex, max(gallery.pageCount - 1, 0)))
+        self.isExplicitStartPage = isExplicitStartPage
+    }
+}
+
+/// Stable macOS multi-window reader identity. Equality and hashing use `galleryID` only so
+/// reopening the same gallery (even after metadata refresh or progress change) always focuses
+/// the existing reader window instead of creating a duplicate window.
+public struct ReaderWindowDescriptor: Codable, Hashable, Sendable {
+    public let galleryID: String
+    public let gallery: GallerySummary
+
+    public init(gallery: GallerySummary) {
+        self.galleryID = gallery.id
+        self.gallery = gallery
+    }
+
+    public static func == (lhs: ReaderWindowDescriptor, rhs: ReaderWindowDescriptor) -> Bool {
+        lhs.galleryID == rhs.galleryID
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(galleryID)
+    }
+}
+
+public struct PendingMacReaderOpen: Equatable, Sendable {
+    public let id: UUID
+    public let descriptor: ReaderWindowDescriptor
+
+    public init(descriptor: ReaderWindowDescriptor) {
+        self.id = UUID()
+        self.descriptor = descriptor
+    }
+}
+
+public struct ReaderPageJumpCommand: Equatable, Sendable {
+    public let id: UUID
+    public let galleryID: String
+    public let pageIndex: Int
+
+    public init(galleryID: String, pageIndex: Int) {
+        self.id = UUID()
+        self.galleryID = galleryID
+        self.pageIndex = max(0, pageIndex)
     }
 }
 
@@ -54,7 +101,7 @@ public final class AppStore {
     public let credentialStore: any CredentialStoreProtocol
 
     public var activeService: any ComicServiceProtocol {
-        settings.serviceMode == .mockSanitized ? mockService : liveService
+        liveService
     }
 
     // Navigation & Active UI State
@@ -62,8 +109,11 @@ public final class AppStore {
     public var selectedGallery: GallerySummary?
     public var browseNavigationPath: [GallerySummary] = []
     public var activeReaderRequest: ReaderSessionRequest?
+    public var pendingMacReaderOpen: PendingMacReaderOpen?
+    public var pendingReaderJump: ReaderPageJumpCommand?
     public var visibleBrowseGalleryIDs: Set<String> = []
     public var toastMessage: String?
+    public var lockScreenToastMessage: String?
 
     // Browse & Search State
     public var feedSource: FeedSource = .latest
@@ -102,9 +152,17 @@ public final class AppStore {
     public var isSyncingTagDatabase: Bool = false
     public var lastTagSyncError: String? = nil
     public var cloudFavoriteSortOrder: CloudFavoriteSortOrder = .favoritedTime
-    public var sessionStatus: SessionStatus = .mockActive
+    public var sessionStatus: SessionStatus = .signedOut
     public var imageLimits: ImageLimitsInfo?
+    public private(set) var isBootstrapping: Bool = true
+    public private(set) var hasBootstrapped: Bool = false
+    private var bootstrapTask: Task<Void, Never>? = nil
     public var isAppLocked: Bool = false
+    public private(set) var lockEpoch: UInt64 = 0
+    public private(set) var libraryWipeEpoch: UInt64 = 0
+    public private(set) var isWipingLibrary: Bool = false
+    public private(set) var sessionRevision: UInt64 = 0
+    public var isApplicationInactiveForPrivacy: Bool = false
     public var isDownloadQuotaTripped: Bool = false
     public var isOnCellularNetwork: Bool = false
     public var pendingCellularActionTitle: String? = nil
@@ -154,13 +212,50 @@ public final class AppStore {
             }
         }
         networkMonitor.start(queue: DispatchQueue(label: "ios-comic-client.network-monitor"))
+        #if os(macOS)
+        ComicPlatform.isExportAuthorized = { [weak self] in
+            guard let self else { return false }
+            return !self.isBootstrapping && !self.isAppLocked && !self.isWipingLibrary
+        }
+        #endif
     }
 
     // MARK: - Bootstrap
 
     public func bootstrap() async {
+        if hasBootstrapped {
+            isBootstrapping = false
+            return
+        }
+        if let existingTask = bootstrapTask {
+            await existingTask.value
+            return
+        }
+        let task = Task { @MainActor in
+            await self.performInitialBootstrap()
+        }
+        bootstrapTask = task
+        await task.value
+        bootstrapTask = nil
+    }
+
+    private func performInitialBootstrap() async {
         let snapshot = await libraryStore.currentSnapshot()
         applySnapshot(snapshot)
+
+        // Mock Mode has been removed; migrate any legacy persisted settings directly to Live E-Hentai.
+        if settings.serviceMode != .authorizedProduction {
+            settings.serviceMode = .authorizedProduction
+            try? await libraryStore.saveSettings(settings)
+        }
+
+        // Enforce persisted App Lock policy fail-closed before exposing any scene UI.
+        if settings.appLockEnabled {
+            lockEpoch &+= 1
+            isAppLocked = true
+        } else {
+            isAppLocked = false
+        }
 
         let baseCategories = await activeService.favoriteCategories
         self.favoriteCategories = baseCategories.map { cat in
@@ -169,18 +264,6 @@ public final class AppStore {
                 copy.name = custom
             }
             return copy
-        }
-
-        // Seed initial mock favorites only once on true first launch in mock mode
-        if !snapshot.didSeedMockFavorites && snapshot.favorites.isEmpty && snapshot.history.isEmpty && settings.serviceMode == .mockSanitized {
-            let catalog = await mockService.allCatalogGalleries()
-            for gallery in catalog {
-                if let initialSlot = gallery.initialFavoriteCategory {
-                    try? await libraryStore.setFavorite(gallery: gallery, categoryIndex: initialSlot)
-                }
-            }
-            try? await libraryStore.markMockFavoritesSeeded()
-            applySnapshot(await libraryStore.currentSnapshot())
         }
 
         await liveService.updatePageCacheMaxAgeMinutes(settings.pageCacheMaxAgeMinutes)
@@ -192,8 +275,10 @@ public final class AppStore {
         await downloadEngine.restorePersistedTasks()
         self.offlineTasks = await downloadEngine.allTasks()
         self.isDownloadQuotaTripped = await downloadEngine.isQuotaCircuitTripped()
-        self.isAppLocked = settings.appLockEnabled
         self.feedSource = settings.defaultStartupFeed
+        self.hasBootstrapped = true
+        self.isBootstrapping = false
+
         await refreshSessionStatus()
         await refreshCacheStats()
         await loadBrowse(reset: true)
@@ -232,6 +317,9 @@ public final class AppStore {
         } else {
             guard (nextCursor != nil || activeImageSearchNextURL != nil), !isLoadingMore else { return }
             isLoadingMore = true
+            if browseState.value == nil {
+                browseState = .loading
+            }
         }
 
         let currentSource = feedSource
@@ -241,10 +329,11 @@ public final class AppStore {
         let imageNextURL = reset ? nil : activeImageSearchNextURL
         let rules = blockRules
         let service = activeService
+        let hadNoItemsBefore = reset || (browseState.value?.isEmpty ?? true)
 
         let task = Task {
             do {
-                let page: GalleryPageResult
+                var page: GalleryPageResult
                 var nextImageURL: URL? = nil
                 if let imageNextURL {
                     let cont = try await self.liveService.fetchCatalogContinuation(url: imageNextURL, blockRules: rules)
@@ -259,6 +348,26 @@ public final class AppStore {
                         pageSize: 10,
                         blockRules: rules
                     )
+                    // On E-Hentai /watched, the newest range slice can contain 0 matches while earlier
+                    // slices (via `nextCursor`) do contain watched galleries. Auto-advance up to 5 empty slices.
+                    if hadNoItemsBefore && currentSource == .watched && page.items.isEmpty && !page.hasNoWatchedTags {
+                        var hops = 0
+                        while page.items.isEmpty,
+                              !page.hasNoWatchedTags,
+                              let next = page.nextCursor,
+                              hops < 5 {
+                            try Task.checkCancellation()
+                            hops += 1
+                            page = try await service.fetchGalleries(
+                                source: currentSource,
+                                filter: currentFilter,
+                                toplistTimeframe: currentTimeframe,
+                                cursor: next,
+                                pageSize: 10,
+                                blockRules: rules
+                            )
+                        }
+                    }
                 }
                 guard !Task.isCancelled else { return }
 
@@ -285,10 +394,10 @@ public final class AppStore {
                     let msg: String
                     if page.hasNoWatchedTags {
                         msg = l10n.t(
-                            en: "Add a watched tag in Settings → Account → My Tags and make sure its tag set is enabled on the site.",
-                            zhHans: "请在「设置 → 账号 → 我的标签」添加关注标签，并确认该标签组已在网站上启用。",
-                            zhHant: "請在「設定 → 帳號 → 我的標籤」新增關注標籤，並確認該標籤組已在網站上啟用。",
-                            ja: "「設定 → アカウント → マイタグ」でウォッチタグを追加し、サイトでそのタグセットが有効か確認してください。"
+                            en: "Add a watched tag in Account → My Tags and make sure its tag set is enabled on the site.",
+                            zhHans: "请在「账号 → 我的标签」添加关注标签，并确认该标签组已在网站上启用。",
+                            zhHant: "請在「帳號 → 我的標籤」新增關注標籤，並確認該標籤組已在網站上啟用。",
+                            ja: "「アカウント → マイタグ」でウォッチタグを追加し、サイトでそのタグセットが有効か確認してください。"
                         )
                     } else if currentSource == .watched {
                         msg = l10n.t(
@@ -308,9 +417,11 @@ public final class AppStore {
                     self.browseState = .empty(msg)
                 } else {
                     self.browseState = .loaded(combined)
+                    #if os(iOS)
                     if self.selectedGallery == nil, let first = combined.first {
                         self.selectedGallery = first
                     }
+                    #endif
                 }
             } catch let error as ComicServiceError {
                 guard !Task.isCancelled else { return }
@@ -469,12 +580,41 @@ public final class AppStore {
     }
 
     public func openReader(for gallery: GallerySummary, startPage: Int? = nil) {
+        guard !isBootstrapping && !isAppLocked && !isWipingLibrary else { return }
         Task { await liveService.registerGallery(gallery) }
+        #if os(macOS)
+        if let startPage {
+            let clamped = max(0, min(startPage, max(gallery.pageCount - 1, 0)))
+            pendingReaderJump = ReaderPageJumpCommand(galleryID: gallery.id, pageIndex: clamped)
+        }
+        pendingMacReaderOpen = PendingMacReaderOpen(descriptor: ReaderWindowDescriptor(gallery: gallery))
+        #else
         let targetPage = startPage ?? readingProgress[gallery.id]?.currentPageIndex ?? 0
-        activeReaderRequest = ReaderSessionRequest(gallery: gallery, startPageIndex: targetPage)
+        activeReaderRequest = ReaderSessionRequest(
+            gallery: gallery,
+            startPageIndex: targetPage,
+            isExplicitStartPage: startPage != nil
+        )
+        #endif
     }
 
-    public func updateReadingProgress(gallery: GallerySummary, pageIndex: Int) async {
+    public func consumePendingMacReaderOpen() -> ReaderWindowDescriptor? {
+        let pending = pendingMacReaderOpen
+        pendingMacReaderOpen = nil
+        return pending?.descriptor
+    }
+
+    public func consumePendingReaderJump(for galleryID: String) -> Int? {
+        guard let jump = pendingReaderJump, jump.galleryID == galleryID else { return nil }
+        pendingReaderJump = nil
+        return jump.pageIndex
+    }
+
+    public func updateReadingProgress(gallery: GallerySummary, pageIndex: Int, wipeEpoch: UInt64? = nil) async {
+        guard !isAppLocked && !isWipingLibrary else { return }
+        if let wipeEpoch, wipeEpoch != libraryWipeEpoch {
+            return
+        }
         let progress = ReadingProgress(
             galleryID: gallery.id,
             currentPageIndex: pageIndex,
@@ -482,6 +622,10 @@ public final class AppStore {
         )
         readingProgress[gallery.id] = progress
         try? await libraryStore.saveProgress(progress, for: gallery)
+        guard !isWipingLibrary else { return }
+        if let wipeEpoch, wipeEpoch != libraryWipeEpoch {
+            return
+        }
         self.history = await libraryStore.currentSnapshot().history
     }
 
@@ -766,8 +910,9 @@ public final class AppStore {
     // MARK: - Settings, Account, Security & Cache
 
     public func updateSettings(_ mutate: (inout AppSettings) -> Void) async {
-        let oldMode = settings.serviceMode
+        guard !isAppLocked else { return }
         mutate(&settings)
+        settings.serviceMode = .authorizedProduction
         try? await libraryStore.saveSettings(settings)
         await liveService.updatePageCacheMaxAgeMinutes(settings.pageCacheMaxAgeMinutes)
         await downloadEngine.updateQuotaBytes(Int64(settings.offlineStorageQuotaMB) * 1_048_576)
@@ -777,9 +922,6 @@ public final class AppStore {
         )
         if !settings.visibleFeedOrder.contains(feedSource) {
             feedSource = settings.defaultStartupFeed
-            await loadBrowse(reset: true)
-        } else if oldMode != settings.serviceMode {
-            await refreshSessionStatus()
             await loadBrowse(reset: true)
         }
     }
@@ -826,14 +968,26 @@ public final class AppStore {
             host: host
         )
         do {
+            let capturedLockEpoch = lockEpoch
+            guard !isAppLocked else {
+                return l10n.t(en: "Session is locked.", zhHans: "应用已锁定。", zhHant: "應用程式已鎖定。", ja: "セッションはロックされています。")
+            }
             try creds.validate()
             await resetSessionScopedUIState()
+            guard !isAppLocked && lockEpoch == capturedLockEpoch else {
+                return l10n.t(en: "Session is locked.", zhHans: "应用已锁定。", zhHant: "應用程式已鎖定。", ja: "セッションはロックされています。")
+            }
             try await liveService.saveSession(creds)
+            await finalizeSessionTransition()
             await refreshSessionStatus()
             if settings.serviceMode == .authorizedProduction {
                 await loadBrowse(reset: true)
             }
-            showToast(l10n.t(en: "Session stored securely in iOS Keychain", zhHans: "会话凭据已安全存入 iOS 钥匙串", zhHant: "連線憑據已安全存入 iOS 鑰匙圈", ja: "セッションを Keychain に保存しました"))
+            showToast(
+                ComicPlatform.isMacOS
+                    ? l10n.t(en: "Session stored securely in macOS Keychain", zhHans: "会话凭据已安全存入 macOS 钥匙串", zhHant: "連線憑據已安全存入 macOS 鑰匙圈", ja: "セッションを macOS キーチェーンに保存しました")
+                    : l10n.t(en: "Session stored securely in iOS Keychain", zhHans: "会话凭据已安全存入 iOS 钥匙串", zhHant: "連線憑據已安全存入 iOS 鑰匙圈", ja: "セッションを Keychain に保存しました")
+            )
             return nil
         } catch let err as ComicServiceError {
             return l10n.serviceErrorMessage(err)
@@ -850,16 +1004,21 @@ public final class AppStore {
     }
 
     public var activeLiveHostLabel: String {
-        if settings.serviceMode == .mockSanitized {
-            return l10n.t(en: "Mock", zhHans: "模拟", zhHant: "模擬", ja: "モック")
-        }
-        return activeLiveHost == "exhentai.org" ? "ExHentai" : "E-Hentai"
+        activeLiveHost == "exhentai.org" ? "ExHentai" : "E-Hentai"
     }
 
     public func switchLiveHost(_ newHost: String) async -> String? {
+        let capturedLockEpoch = lockEpoch
+        guard !isAppLocked else {
+            return l10n.t(en: "Session is locked.", zhHans: "应用已锁定。", zhHant: "應用程式已鎖定。", ja: "セッションはロックされています。")
+        }
         do {
             await resetSessionScopedUIState()
+            guard !isAppLocked && lockEpoch == capturedLockEpoch else {
+                return l10n.t(en: "Session is locked.", zhHans: "应用已锁定。", zhHant: "應用程式已鎖定。", ja: "セッションはロックされています。")
+            }
             try await liveService.switchHost(newHost)
+            await finalizeSessionTransition()
             await refreshSessionStatus()
             if settings.serviceMode == .authorizedProduction {
                 await loadBrowse(reset: true)
@@ -892,6 +1051,7 @@ public final class AppStore {
         await liveService.clearSession()
         try? await credentialStore.deleteAllTokens()
         await productionService.configure(nil)
+        await finalizeSessionTransition()
         await refreshSessionStatus()
         await refreshCacheStats()
         if settings.serviceMode == .authorizedProduction {
@@ -900,9 +1060,19 @@ public final class AppStore {
         showToast(l10n.t(en: "Signed out and cleared Keychain credentials", zhHans: "已退出登录并清除钥匙串凭据", zhHant: "已登出並清除鑰匙圈憑據", ja: "サインアウトして Keychain の認証情報を消去しました"))
     }
 
+    private func finalizeSessionTransition() async {
+        sessionRevision &+= 1
+        await liveService.clearPageCache()
+        await pageCache.clearAll()
+        ReaderRenderedImageCache.shared.removeAll()
+    }
+
     private func resetSessionScopedUIState() async {
+        sessionRevision &+= 1
         browseTask?.cancel()
         cloudFavoritesTask?.cancel()
+        await downloadEngine.pauseAllActiveDownloads()
+        self.offlineTasks = await downloadEngine.allTasks()
         detailByID.removeAll()
         detailAccessOrder.removeAll()
         cloudFavoritesState = .idle
@@ -913,20 +1083,15 @@ public final class AppStore {
         imageLimits = nil
         selectedGallery = nil
         browseNavigationPath.removeAll()
+        await liveService.clearPageCache()
         await pageCache.clearAll()
         ReaderRenderedImageCache.shared.removeAll()
     }
 
     public func refreshSessionStatus() async {
-        if settings.serviceMode == .mockSanitized {
-            sessionStatus = .mockActive
-            imageLimits = nil
-        } else {
-            let status = await liveService.currentSessionStatus()
-            guard settings.serviceMode == .authorizedProduction else { return }
-            sessionStatus = status
-            if case .expired = status { imageLimits = nil }
-        }
+        let status = await liveService.currentSessionStatus()
+        sessionStatus = status
+        if case .expired = status { imageLimits = nil }
     }
 
     private func refreshSessionIfExpired(_ error: ComicServiceError) async {
@@ -1106,6 +1271,18 @@ public final class AppStore {
     }
 
     public func wipeAllLocalData() async {
+        guard !isAppLocked && !isWipingLibrary else { return }
+        isWipingLibrary = true
+        libraryWipeEpoch &+= 1
+        sessionRevision &+= 1
+        activeReaderRequest = nil
+        pendingMacReaderOpen = nil
+        pendingReaderJump = nil
+        defer {
+            libraryWipeEpoch &+= 1
+            sessionRevision &+= 1
+            isWipingLibrary = false
+        }
         await signOut()
         await pageCache.clearAll()
         await liveService.clearPageCache()
@@ -1130,6 +1307,18 @@ public final class AppStore {
         showToast(l10n.t(en: "All local data, cache, and credentials cleared", zhHans: "已清除全部本地数据、缓存与凭据", zhHant: "已清除全部本地資料、快取與憑據", ja: "すべてのローカルデータ・キャッシュ・認証情報を消去しました"))
     }
 
+    public func lockAppNow() {
+        lockEpoch &+= 1
+        isAppLocked = true
+        toastTask?.cancel()
+        toastTask = nil
+        toastMessage = nil
+        lockScreenToastMessage = nil
+        #if os(macOS)
+        ComicPlatform.cancelActiveSavePanels()
+        #endif
+    }
+
     public func canAuthenticateDeviceOwner() -> Bool {
         let context = LAContext()
         var error: NSError?
@@ -1137,17 +1326,25 @@ public final class AppStore {
     }
 
     public func unlockWithBiometrics() async {
+        let capturedEpoch = lockEpoch
         let context = LAContext()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             // Fail closed: never clear isAppLocked when device authentication is unavailable.
-            showToast(
-                l10n.t(
-                    en: "Device passcode or biometrics are unavailable. Enable a device passcode in iOS Settings to unlock.",
-                    zhHans: "无法使用生物识别或设备密码，请先在系统设置中开启设备密码后再解锁。",
-                    zhHant: "無法使用生物辨識或裝置密碼，請先在系統設定中開啟裝置密碼後再解鎖。",
-                    ja: "生体認証またはパスコードが利用できません。設定でパスコードを有効にしてください。"
-                )
+            showLockScreenToast(
+                ComicPlatform.isMacOS
+                    ? l10n.t(
+                        en: "Touch ID or Mac login password is unavailable. Configure authentication in System Settings to unlock.",
+                        zhHans: "无法使用触控 ID 或 Mac 登录密码，请先在“系统设置”中配置身份验证后再解锁。",
+                        zhHant: "無法使用 Touch ID 或 Mac 登入密碼，請先在「系統設定」中設定驗證後再解鎖。",
+                        ja: "Touch ID または Mac のパスワードが利用できません。システム設定で認証を有効にしてください。"
+                    )
+                    : l10n.t(
+                        en: "Device passcode or biometrics are unavailable. Enable a device passcode in iOS Settings to unlock.",
+                        zhHans: "无法使用生物识别或设备密码，请先在系统设置中开启设备密码后再解锁。",
+                        zhHant: "無法使用生物辨識或裝置密碼，請先在系統設定中開啟裝置密碼後再解鎖。",
+                        ja: "生体認証またはパスコードが利用できません。設定でパスコードを有効にしてください。"
+                    )
             )
             return
         }
@@ -1156,21 +1353,33 @@ public final class AppStore {
                 .deviceOwnerAuthentication,
                 localizedReason: l10n.t(en: "Unlock your private reading session.", zhHans: "解锁您的隐私阅读会话。", zhHant: "解鎖您的隱私閱讀連線。", ja: "プライベート閲覧のロックを解除します。")
             )
-            if granted {
+            if granted && lockEpoch == capturedEpoch {
+                lockScreenToastMessage = nil
                 isAppLocked = false
             }
         } catch {
-            showToast(l10n.t(en: "Authentication cancelled", zhHans: "已取消身份验证", zhHant: "已取消身分驗證", ja: "認証をキャンセルしました"))
+            showLockScreenToast(l10n.t(en: "Authentication cancelled", zhHans: "已取消身份验证", zhHant: "已取消身分驗證", ja: "認証をキャンセルしました"))
         }
     }
 
     public func showToast(_ message: String) {
+        guard !isAppLocked else { return }
         toastTask?.cancel()
         toastMessage = LogRedactor.redact(message)
         toastTask = Task {
             try? await Task.sleep(for: .seconds(2.4))
             guard !Task.isCancelled else { return }
             self.toastMessage = nil
+        }
+    }
+
+    public func showLockScreenToast(_ message: String) {
+        toastTask?.cancel()
+        lockScreenToastMessage = LogRedactor.redact(message)
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            self.lockScreenToastMessage = nil
         }
     }
 
@@ -1633,7 +1842,7 @@ public final class AppStore {
         defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
         do {
             let title = fileURL.deletingPathExtension().lastPathComponent
-            let localID = "local-\(Int(Date().timeIntervalSince1970))-\(abs(title.hashValue % 100_000))"
+            let localID = "local-\(UUID().uuidString.lowercased())"
             let summary = GallerySummary(
                 id: localID,
                 token: "localcbz",
@@ -1685,10 +1894,12 @@ public final class AppStore {
     }
 
     public func exportLibraryBackupData() async throws -> Data {
-        try await libraryStore.exportBackupJSON()
+        guard !isAppLocked else { throw ComicServiceError.unauthorized }
+        return try await libraryStore.exportBackupJSON()
     }
 
     public func importLibraryBackupData(_ data: Data) async throws {
+        guard !isAppLocked else { throw ComicServiceError.unauthorized }
         let restored = try await libraryStore.importBackupJSON(data)
         applySnapshot(restored)
         await liveService.updatePageCacheMaxAgeMinutes(settings.pageCacheMaxAgeMinutes)

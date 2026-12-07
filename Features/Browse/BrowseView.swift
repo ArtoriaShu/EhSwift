@@ -1,7 +1,10 @@
 import ComicCore
+#if os(iOS)
+import ImageIO
+#endif
 import PhotosUI
 import SwiftUI
-import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Browse View (Clean Editorial iOS Grid, Segmented Feed Bar, Bilingual Tag Autocomplete & Image Search)
 
@@ -17,12 +20,29 @@ public struct BrowseView: View {
     @State private var suppressSuggestionsForText: String = ""
     @State private var showFilterSheet = false
     @State private var showQuickSearchSheet = false
-    @State private var showImageSearchSheet = false
+    @State private var imageSearchPresentation: ImageSearchPresentation?
     @State private var showFeedOrderSheet = false
+    @State private var showWebSignInSheet = false
+    #if os(iOS)
+    @State private var showAccountSettingsSheet = false
+    #endif
+    @State private var isSavingSession = false
+    @State private var isSwitchingHost = false
     @State private var showOpenURLAlert = false
     @State private var openURLInput = ""
+    @State private var showImagePhotoPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var imageSearchLoadTask: Task<Void, Never>?
+    @State private var imageSearchRequestID = UUID()
+    @State private var imageSearchError: String?
     @State private var imageSearchOptions = ImageSearchOptions()
+    #if os(macOS)
+    @State private var showImageFileImporter = false
+    #endif
+
+    private struct ImageSearchPresentation: Identifiable {
+        let id = UUID()
+    }
 
     public init(store: AppStore, heroNamespace: Namespace.ID, isSplitMode: Bool) {
         self.store = store
@@ -32,6 +52,9 @@ public struct BrowseView: View {
     }
 
     private var gridColumns: [GridItem] {
+        #if os(macOS)
+        return [GridItem(.adaptive(minimum: 185, maximum: 235), spacing: 16)]
+        #else
         if horizontalSizeClass == .regular && !isSplitMode {
             return [GridItem(.adaptive(minimum: 170), spacing: 16)]
         }
@@ -39,18 +62,53 @@ public struct BrowseView: View {
             return [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
         }
         return [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+        #endif
+    }
+
+    private var showsInlineFeedHeader: Bool {
+        #if os(macOS)
+        return false
+        #else
+        return !isSplitMode
+        #endif
+    }
+
+    private var searchPlacement: SearchFieldPlacement {
+        #if os(iOS)
+        .navigationBarDrawer(displayMode: .automatic)
+        #else
+        .toolbar
+        #endif
+    }
+
+    @ViewBuilder
+    private var titledContent: some View {
+        let content = ZStack {
+            contentBody
+        }
+        .navigationTitle(
+            ComicPlatform.isMacOS
+                ? store.l10n.feedTitle(store.feedSource)
+                : store.l10n.tabTitle(.browse)
+        )
+
+        #if os(iOS)
+        if isSplitMode {
+            content.comicInlineNavigationTitle()
+        } else {
+            content.comicLargeNavigationTitle()
+        }
+        #else
+        content
+        #endif
     }
 
     public var body: some View {
-        ZStack {
-            contentBody
-        }
-        .navigationTitle(store.l10n.tabTitle(.browse))
-        .navigationBarTitleDisplayMode(isSplitMode ? .inline : .large)
+        titledContent
         .searchable(
             text: $searchText,
             isPresented: $isSearchPresented,
-            placement: .navigationBarDrawer(displayMode: .automatic),
+            placement: searchPlacement,
             prompt: store.l10n.searchPrompt
         )
         .searchSuggestions {
@@ -58,6 +116,20 @@ public struct BrowseView: View {
         }
         .onSubmit(of: .search) {
             triggerSearch(searchText)
+        }
+        .onChange(of: store.isAppLocked) { _, locked in
+            guard locked else { return }
+            isSearchPresented = false
+            showFilterSheet = false
+            showQuickSearchSheet = false
+            showFeedOrderSheet = false
+            showWebSignInSheet = false
+            #if os(iOS)
+            showAccountSettingsSheet = false
+            #endif
+            showOpenURLAlert = false
+            openURLInput = ""
+            closeImageSearchSheet()
         }
         .onChange(of: isSearchPresented) { _, presented in
             if presented {
@@ -70,7 +142,7 @@ public struct BrowseView: View {
         }
         .onChange(of: searchText) { _, newValue in
             if isDismissingAfterSubmit {
-                if newValue.isEmpty && !store.searchFilter.keyword.isEmpty {
+                if !store.isAppLocked && newValue.isEmpty && !store.searchFilter.keyword.isEmpty {
                     searchText = store.searchFilter.keyword
                 }
                 return
@@ -97,13 +169,11 @@ public struct BrowseView: View {
             }
         }
             .toolbar {
-                if !isSplitMode {
-                    ToolbarItem(placement: .topBarLeading) {
-                        serviceModeMenu
-                    }
+                ToolbarItem(placement: .comicTopBarLeading) {
+                    accountMenu
                 }
 
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .comicTopBarTrailing) {
                     Menu {
                         Picker(
                             store.l10n.t(en: "Layout Density", zhHans: "布局样式", zhHant: "版面樣式", ja: "レイアウト"),
@@ -120,25 +190,6 @@ public struct BrowseView: View {
                             }
                         }
 
-                        if isSplitMode {
-                            Section(store.l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース")) {
-                                Picker(
-                                    store.l10n.t(en: "Mode", zhHans: "模式", zhHant: "模式", ja: "モード"),
-                                    selection: Binding(
-                                        get: { store.settings.serviceMode },
-                                        set: { newMode in
-                                            ComicHaptics.selection()
-                                            Task { await store.updateSettings { $0.serviceMode = newMode } }
-                                        }
-                                    )
-                                ) {
-                                    ForEach(ServiceMode.allCases) { mode in
-                                        Text(store.l10n.serviceModeTitle(mode)).tag(mode)
-                                    }
-                                }
-                            }
-                        }
-
                         Section(store.l10n.t(en: "Tools", zhHans: "快捷工具", zhHant: "快捷工具", ja: "ツール")) {
                             Button {
                                 showFeedOrderSheet = true
@@ -150,7 +201,9 @@ public struct BrowseView: View {
                             }
 
                             Button {
-                                showImageSearchSheet = true
+                                guard !store.isAppLocked else { return }
+                                resetImageSearchSelection()
+                                imageSearchPresentation = ImageSearchPresentation()
                             } label: {
                                 Label(
                                     store.l10n.t(en: "Search by Image", zhHans: "以图搜图", zhHant: "以圖搜圖", ja: "画像検索"),
@@ -211,51 +264,43 @@ public struct BrowseView: View {
             }
             .sheet(isPresented: $showFeedOrderSheet) {
                 BrowseFeedOrderSheetView(store: store)
+                    #if os(iOS)
                     .presentationDetents([.medium, .large])
                     .presentationCornerRadius(28)
+                    #endif
             }
-            .sheet(isPresented: $showImageSearchSheet) {
-                NavigationStack {
-                    Form {
-                        Section(store.l10n.t(en: "Image Search Options", zhHans: "以图搜图选项", zhHant: "以圖搜圖選項", ja: "画像検索オプション")) {
-                            Toggle(store.l10n.t(en: "Use Similarity Scan", zhHans: "相似图搜索 (fs_similar)", zhHant: "相似圖搜尋", ja: "類似画像検索"), isOn: $imageSearchOptions.similarSearch)
-                            Toggle(store.l10n.t(en: "Only Search Covers", zhHans: "仅搜索封面 (fs_covers)", zhHant: "僅搜尋封面", ja: "表紙のみ検索"), isOn: $imageSearchOptions.coversOnly)
-                            Toggle(store.l10n.t(en: "Include Expunged", zhHans: "包含已删除画廊", zhHant: "包含已刪除畫廊", ja: "削除済みを含める"), isOn: $imageSearchOptions.includeExpunged)
-                        }
-                        Section {
-                            let chooseImageLabel = store.l10n.t(en: "Choose Image from Photos", zhHans: "从相册选择图片并搜索", zhHant: "從相簿選擇圖片並搜尋", ja: "写真から画像を選択して検索")
-                            PhotosPicker(
-                                selection: $selectedPhotoItem,
-                                matching: .images,
-                                photoLibrary: .shared()
-                            ) {
-                                Label(chooseImageLabel, systemImage: "photo.on.rectangle.angled")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    .navigationTitle(store.l10n.t(en: "Search by Image", zhHans: "以图搜图", zhHant: "以圖搜圖", ja: "画像検索"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(store.l10n.done) { showImageSearchSheet = false }
+            #if os(iOS)
+            .sheet(isPresented: $showAccountSettingsSheet) {
+                ComicSheetContainer(title: store.l10n.tabTitle(.account)) {
+                    AccountView(store: store)
+                } trailingFooter: {
+                    Button(store.l10n.done) { showAccountSettingsSheet = false }
+                        .fontWeight(.semibold)
+                }
+            }
+            #endif
+            .sheet(isPresented: $showWebSignInSheet) {
+                AccountWebSignInSheet(initialTargetHost: store.activeLiveHost, l10n: store.l10n) { memberID, passHash, igneous, host in
+                    guard showWebSignInSheet, !store.isAppLocked, !isSavingSession else { return }
+                    isSavingSession = true
+                    Task {
+                        defer { isSavingSession = false }
+                        guard !store.isAppLocked else { return }
+                        let error = await store.saveLiveEHSession(
+                            memberID: memberID,
+                            passHash: passHash,
+                            igneous: igneous,
+                            username: "",
+                            host: host
+                        )
+                        if let error, !store.isAppLocked {
+                            store.showToast(LogRedactor.redact(error))
                         }
                     }
                 }
-                .presentationDetents([.medium])
             }
-            .onChange(of: selectedPhotoItem) { _, item in
-                guard let item else { return }
-                let opts = imageSearchOptions
-                Task {
-                    if let rawData = try? await item.loadTransferable(type: Data.self) {
-                        let jpegData = UIImage(data: rawData)?.jpegData(compressionQuality: 0.9) ?? rawData
-                        showImageSearchSheet = false
-                        selectedPhotoItem = nil
-                        await store.searchByImage(data: jpegData, filename: "lookup.jpg", options: opts)
-                    }
-                }
+            .sheet(item: $imageSearchPresentation) { presentation in
+                imageSearchSheet(presentationID: presentation.id)
             }
             .alert(
                 store.l10n.t(en: "Open Gallery by URL or GID", zhHans: "输入画廊链接或 GID/Token", zhHant: "輸入畫廊連結或 GID/Token", ja: "ギャラリーURL / GID を開く"),
@@ -267,7 +312,10 @@ public struct BrowseView: View {
                 Button(store.l10n.t(en: "Open", zhHans: "打开", zhHant: "開啟", ja: "開く")) {
                     let input = openURLInput
                     Task {
-                        switch await store.openGalleryByInput(input) {
+                        guard !store.isAppLocked else { return }
+                        let result = await store.openGalleryByInput(input)
+                        guard !store.isAppLocked else { return }
+                        switch result {
                         case .success(let summary):
                             if isSplitMode {
                                 store.selectedGallery = summary
@@ -284,53 +332,74 @@ public struct BrowseView: View {
             }
     }
 
-    private var serviceModeMenu: some View {
-        Menu {
-            Picker(
-                store.l10n.t(en: "Data Source", zhHans: "数据源", zhHant: "資料來源", ja: "データソース"),
-                selection: Binding(
-                    get: { store.settings.serviceMode },
-                    set: { newMode in
-                        ComicHaptics.selection()
-                        Task { await store.updateSettings { $0.serviceMode = newMode } }
-                    }
-                )
-            ) {
-                ForEach(ServiceMode.allCases) { mode in
-                    Text(store.l10n.serviceModeTitle(mode)).tag(mode)
-                }
-            }
+    private var signInTitle: String {
+        store.l10n.t(en: "Sign In", zhHans: "登录", zhHant: "登入", ja: "サインイン")
+    }
 
-            if store.settings.serviceMode == .authorizedProduction,
-               case .authorized = store.sessionStatus {
-                Section(store.l10n.t(en: "Site", zhHans: "切换站点", zhHant: "切換站點", ja: "サイト")) {
-                    Button {
-                        Task { _ = await store.switchLiveHost("e-hentai.org") }
-                    } label: {
-                        Label(
-                            store.l10n.t(en: "E-Hentai", zhHans: "E-Hentai（表站）", zhHant: "E-Hentai（表站）", ja: "E-Hentai（表）"),
-                            systemImage: store.activeLiveHost == "e-hentai.org" ? "checkmark" : "globe"
-                        )
+    @ViewBuilder
+    private var accountMenu: some View {
+        Group {
+            if case .authorized = store.sessionStatus {
+                Menu {
+                    Section(store.l10n.t(en: "Active Site", zhHans: "当前站点", zhHant: "目前站點", ja: "利用サイト")) {
+                        siteButton("E-Hentai", host: "e-hentai.org")
+                        siteButton("ExHentai", host: "exhentai.org")
                     }
-                    Button {
-                        Task { _ = await store.switchLiveHost("exhentai.org") }
-                    } label: {
-                        Label(
-                            store.l10n.t(en: "ExHentai", zhHans: "ExHentai（里站）", zhHant: "ExHentai（裡站）", ja: "ExHentai（裏）"),
-                            systemImage: store.activeLiveHost == "exhentai.org" ? "checkmark" : "lock.shield"
-                        )
-                    }
+                    accountDestinationButton(
+                        store.l10n.t(en: "Account…", zhHans: "账号…", zhHant: "帳號…", ja: "アカウント…")
+                    )
+                } label: {
+                    Label(store.activeLiveHostLabel, systemImage: "person.crop.circle")
                 }
+            } else {
+                Menu {
+                    Button(signInTitle, systemImage: "safari", action: presentWebSignIn)
+                    accountDestinationButton(
+                        store.l10n.t(en: "Account Settings…", zhHans: "账号设置…", zhHant: "帳號設定…", ja: "アカウント設定…")
+                    )
+                } label: {
+                    Label(signInTitle, systemImage: "person.crop.circle.badge.plus")
+                        .fontWeight(.semibold)
+                } primaryAction: {
+                    presentWebSignIn()
+                }
+                .tint(.accentColor)
             }
-        } label: {
-            Label(
-                store.activeLiveHostLabel,
-                systemImage: store.settings.serviceMode == .mockSanitized
-                    ? "checkmark.shield"
-                    : (store.activeLiveHost == "exhentai.org" ? "lock.shield" : "globe")
-            )
-            .font(.subheadline.weight(.medium))
         }
+        .labelStyle(.titleAndIcon)
+        .disabled(store.isAppLocked || isSavingSession || isSwitchingHost)
+    }
+
+    private func accountDestinationButton(_ title: String) -> some View {
+        Button(title, systemImage: "person.crop.circle") {
+            guard !store.isAppLocked else { return }
+            #if os(iOS)
+            if !isSplitMode {
+                showAccountSettingsSheet = true
+                return
+            }
+            #endif
+            store.selectedDestination = .account
+        }
+    }
+
+    private func siteButton(_ title: String, host: String) -> some View {
+        Button(title, systemImage: store.activeLiveHost == host ? "checkmark" : "globe") {
+            guard !store.isAppLocked, !isSwitchingHost, store.activeLiveHost != host else { return }
+            ComicHaptics.selection()
+            isSwitchingHost = true
+            Task {
+                defer { isSwitchingHost = false }
+                guard !store.isAppLocked else { return }
+                _ = await store.switchLiveHost(host)
+            }
+        }
+    }
+
+    private func presentWebSignIn() {
+        guard !store.isAppLocked, !isSavingSession else { return }
+        ComicHaptics.selection()
+        showWebSignInSheet = true
     }
 
     @ViewBuilder
@@ -338,10 +407,10 @@ public struct BrowseView: View {
         switch store.browseState {
         case .idle, .loading:
             VStack(spacing: 12) {
-                if !isSplitMode {
+                if showsInlineFeedHeader {
                     feedHeaderBars
                         .padding(.horizontal, 16)
-                        .padding(.top, 4)
+                        .padding(.top, 8)
                 }
                 Spacer()
                 ProgressView()
@@ -361,11 +430,16 @@ public struct BrowseView: View {
 
         case .empty(let message):
             VStack(spacing: 0) {
-                if !isSplitMode {
+                if showsInlineFeedHeader {
                     feedHeaderBars
                         .padding(.horizontal, 16)
-                        .padding(.top, 4)
+                        .padding(.top, 8)
+                } else if store.feedSource == .toplist {
+                    toplistTimeframeBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                 }
+                Spacer(minLength: 0)
                 ContentUnavailableView {
                     Label(
                         store.l10n.t(en: "No Galleries Found", zhHans: "未找到画廊", zhHant: "找不到畫廊", ja: "ギャラリーが見つかりません"),
@@ -392,6 +466,22 @@ public struct BrowseView: View {
                             Task { await store.loadBrowse(reset: false) }
                         }
                         .buttonStyle(.borderedProminent)
+                    }
+                    if store.feedSource == .watched {
+                        Button(
+                            store.l10n.t(en: "Open Account & My Tags", zhHans: "前往账号与我的标签", zhHant: "前往帳號與我的標籤", ja: "アカウントとマイタグを開く")
+                        ) {
+                            #if os(macOS)
+                            store.selectedDestination = .account
+                            #else
+                            if horizontalSizeClass == .compact {
+                                showAccountSettingsSheet = true
+                            } else {
+                                store.selectedDestination = .account
+                            }
+                            #endif
+                        }
+                        .buttonStyle(.bordered)
                     }
                     if !store.searchFilter.isDefault && (store.feedSource == .popular || store.feedSource == .toplist) {
                         Button(
@@ -420,15 +510,22 @@ public struct BrowseView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .failed(let error):
             VStack(spacing: 0) {
-                if !isSplitMode {
+                if showsInlineFeedHeader {
                     feedHeaderBars
                         .padding(.horizontal, 16)
-                        .padding(.top, 4)
+                        .padding(.top, 8)
+                } else if store.feedSource == .toplist {
+                    toplistTimeframeBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                 }
+                Spacer(minLength: 0)
                 ContentUnavailableView {
                     Label(
                         store.l10n.t(en: "Could Not Load Catalog", zhHans: "目录加载失败", zhHant: "目錄載入失敗", ja: "カタログを読み込めません"),
@@ -437,24 +534,30 @@ public struct BrowseView: View {
                 } description: {
                     Text(store.l10n.serviceErrorMessage(error))
                 } actions: {
+                    if error == .unauthorized || error == .sessionExpired {
+                        Button {
+                            presentWebSignIn()
+                        } label: {
+                            Label(
+                                store.l10n.t(en: "Sign In", zhHans: "登录账号", zhHant: "登入帳號", ja: "サインイン"),
+                                systemImage: "person.crop.circle.badge.plus"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                     Button(store.l10n.retry) {
                         Task { await store.loadBrowse(reset: true) }
                     }
-                    .buttonStyle(.borderedProminent)
-
-                    if store.settings.serviceMode == .authorizedProduction {
-                        Button(store.l10n.t(en: "Switch to Mock Mode", zhHans: "切换到模拟模式", zhHant: "切換到模擬模式", ja: "モックモードに切替")) {
-                            Task { await store.updateSettings { $0.serviceMode = .mockSanitized } }
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                    .buttonStyle(.bordered)
                 }
+                Spacer(minLength: 0)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
         case .loaded(let items):
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !isSplitMode {
+                    if showsInlineFeedHeader {
                         feedHeaderBars
                     } else if store.feedSource == .toplist {
                         toplistTimeframeBar
@@ -505,7 +608,7 @@ public struct BrowseView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 8))
             }
             if store.feedSource == .toplist {
                 toplistTimeframeBar
@@ -530,6 +633,7 @@ public struct BrowseView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
 
@@ -548,7 +652,7 @@ public struct BrowseView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .foregroundStyle(selected ? .white : .primary)
-                            .background(selected ? Color.accentColor : Color(uiColor: .secondarySystemFill), in: Capsule())
+                            .background(selected ? Color.accentColor : Color.comicSecondarySystemFill, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -628,7 +732,7 @@ public struct BrowseView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.comicSecondarySystemGroupedBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
@@ -815,6 +919,185 @@ public struct BrowseView: View {
         !suppressSuggestionsForText.isEmpty && searchText == suppressSuggestionsForText
     }
 
+    private func imageSearchSheet(presentationID: UUID) -> some View {
+        ComicSheetContainer(
+            title: store.l10n.t(en: "Search by Image", zhHans: "以图搜图", zhHant: "以圖搜圖", ja: "画像検索"),
+            minWidth: 460,
+            idealWidth: 540,
+            minHeight: 340,
+            idealHeight: 400
+        ) {
+            Form {
+                Section(store.l10n.t(en: "Image Search Options", zhHans: "以图搜图选项", zhHant: "以圖搜圖選項", ja: "画像検索オプション")) {
+                    Toggle(store.l10n.t(en: "Use Similarity Scan", zhHans: "相似图搜索 (fs_similar)", zhHant: "相似圖搜尋", ja: "類似画像検索"), isOn: $imageSearchOptions.similarSearch)
+                    Toggle(store.l10n.t(en: "Only Search Covers", zhHans: "仅搜索封面 (fs_covers)", zhHant: "僅搜尋封面", ja: "表紙のみ検索"), isOn: $imageSearchOptions.coversOnly)
+                    Toggle(store.l10n.t(en: "Include Expunged", zhHans: "包含已删除画廊", zhHant: "包含已刪除畫廊", ja: "削除済みを含める"), isOn: $imageSearchOptions.includeExpunged)
+                }
+                Section {
+                    Button {
+                        guard !store.isAppLocked else { return }
+                        resetImageSearchSelection()
+                        showImagePhotoPicker = true
+                    } label: {
+                        Label(
+                            store.l10n.t(en: "Choose Image from Photos", zhHans: "从相册选择图片并搜索", zhHant: "從相簿選擇圖片並搜尋", ja: "写真から画像を選択して検索"),
+                            systemImage: "photo.on.rectangle.angled"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    #if os(macOS)
+                    Button {
+                        guard !store.isAppLocked else { return }
+                        resetImageSearchSelection()
+                        showImageFileImporter = true
+                    } label: {
+                        Label(
+                            store.l10n.t(en: "Choose Image File…", zhHans: "选择图片文件…", zhHant: "選擇圖片檔案…", ja: "画像ファイルを選択…"),
+                            systemImage: "folder"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    #endif
+
+                    if let imageSearchError {
+                        Label(imageSearchError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .comicGroupedFormStyle()
+        } trailingFooter: {
+            Button(store.l10n.done) { closeImageSearchSheet() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+        }
+        #if os(iOS)
+        .presentationDetents([.medium])
+        #endif
+        .photosPicker(
+            isPresented: $showImagePhotoPicker,
+            selection: Binding(
+                get: { selectedPhotoItem },
+                set: { item in
+                    guard imageSearchPresentation?.id == presentationID, !store.isAppLocked else { return }
+                    selectedPhotoItem = item
+                }
+            ),
+            matching: .images,
+            photoLibrary: .shared()
+        )
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item, imageSearchPresentation?.id == presentationID else { return }
+            selectedPhotoItem = nil
+            loadImageSearchSelection(presentationID: presentationID) {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw ComicImageSearchEncodingError.unsupportedImageFormat
+                }
+                return data
+            }
+        }
+        #if os(macOS)
+        .fileImporter(isPresented: $showImageFileImporter, allowedContentTypes: [.image]) { result in
+            loadImageSearchSelection(presentationID: presentationID) {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+                let maxInputBytes = 25 * 1024 * 1024
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                if let size, size > maxInputBytes {
+                    throw ComicImageSearchEncodingError.inputTooLarge(maxBytes: maxInputBytes)
+                }
+
+                try Task.checkCancellation()
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                return try file.read(upToCount: maxInputBytes + 1) ?? Data()
+            }
+        }
+        #endif
+        .onDisappear {
+            if let current = imageSearchPresentation, current.id != presentationID { return }
+            resetImageSearchSelection()
+        }
+    }
+
+    private func loadImageSearchSelection(
+        presentationID: UUID,
+        load: @escaping @Sendable () async throws -> Data
+    ) {
+        guard imageSearchPresentation?.id == presentationID, !store.isAppLocked else { return }
+        imageSearchLoadTask?.cancel()
+        let requestID = UUID()
+        imageSearchRequestID = requestID
+        imageSearchError = nil
+        let options = imageSearchOptions
+
+        imageSearchLoadTask = Task {
+            defer {
+                if imageSearchRequestID == requestID {
+                    imageSearchLoadTask = nil
+                }
+            }
+
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let rawData = try await load()
+                try Task.checkCancellation()
+                let jpegData = try ComicPlatform.prepareImageSearchJPEGData(from: rawData)
+                #if os(iOS)
+                // The iOS helper can return the input bytes if re-encoding fails.
+                if jpegData == rawData {
+                    guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
+                          CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+                          CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else {
+                        throw ComicImageSearchEncodingError.encodingFailed
+                    }
+                }
+                #endif
+                return jpegData
+            }
+
+            do {
+                let jpegData = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled, imageSearchRequestID == requestID,
+                      imageSearchPresentation?.id == presentationID, !store.isAppLocked else { return }
+
+                imageSearchLoadTask = nil
+                closeImageSearchSheet()
+                await store.searchByImage(data: jpegData, filename: "lookup.jpg", options: options)
+            } catch {
+                guard !Task.isCancelled, imageSearchRequestID == requestID,
+                      imageSearchPresentation?.id == presentationID, !store.isAppLocked else { return }
+                imageSearchError = store.l10n.localizedErrorMessage(error)
+            }
+        }
+    }
+
+    private func closeImageSearchSheet() {
+        imageSearchPresentation = nil
+        resetImageSearchSelection()
+    }
+
+    private func resetImageSearchSelection() {
+        imageSearchLoadTask?.cancel()
+        imageSearchLoadTask = nil
+        imageSearchRequestID = UUID()
+        showImagePhotoPicker = false
+        selectedPhotoItem = nil
+        imageSearchError = nil
+        #if os(macOS)
+        showImageFileImporter = false
+        #endif
+    }
+
     private func triggerSearch(_ query: String) {
         let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
         isDismissingAfterSubmit = true
@@ -822,7 +1105,7 @@ public struct BrowseView: View {
         store.searchFilter.keyword = cleaned
         searchText = cleaned
         isSearchPresented = false
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        ComicPlatform.dismissKeyboard()
         Task {
             await store.submitSearchQuery(cleaned)
             try? await Task.sleep(for: .milliseconds(250))
@@ -922,7 +1205,9 @@ public struct BrowseFeedOrderSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        ComicSheetContainer(
+            title: l10n.t(en: "Home Feeds", zhHans: "首页频道与默认页", zhHant: "首頁頻道與預設頁", ja: "ホームフィード")
+        ) {
             List {
                 Section {
                     ForEach(Array(orderedFeeds.enumerated()), id: \.element.id) { index, source in
@@ -961,7 +1246,7 @@ public struct BrowseFeedOrderSheetView: View {
                                     Image(systemName: "chevron.up")
                                         .font(.caption.weight(.semibold))
                                         .frame(width: 28, height: 28)
-                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .background(Color.comicSecondarySystemFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(index == 0)
@@ -972,7 +1257,7 @@ public struct BrowseFeedOrderSheetView: View {
                                     Image(systemName: "chevron.down")
                                         .font(.caption.weight(.semibold))
                                         .frame(width: 28, height: 28)
-                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .background(Color.comicSecondarySystemFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(index == orderedFeeds.count - 1)
@@ -984,7 +1269,7 @@ public struct BrowseFeedOrderSheetView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(isHidden ? Color.secondary : Color.accentColor)
                                         .frame(width: 28, height: 28)
-                                        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .background(Color.comicSecondarySystemFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(!isHidden && orderedFeeds.filter { !hiddenFeeds.contains($0) }.count <= 1)
@@ -1021,18 +1306,17 @@ public struct BrowseFeedOrderSheetView: View {
                     }
                 }
             }
+            #if os(iOS)
             .environment(\.editMode, .constant(.active))
-            .navigationTitle(l10n.t(en: "Home Feeds", zhHans: "首页频道与默认页", zhHant: "首頁頻道與預設頁", ja: "ホームフィード"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.done) { dismiss() }
-                }
-            }
-            .onAppear {
-                orderedFeeds = store.settings.normalizedFeedOrder
-                hiddenFeeds = Set(store.settings.hiddenFeedSources)
-            }
+            #endif
+        } trailingFooter: {
+            Button(l10n.done) { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .onAppear {
+            orderedFeeds = store.settings.normalizedFeedOrder
+            hiddenFeeds = Set(store.settings.hiddenFeedSources)
         }
     }
 
@@ -1056,9 +1340,11 @@ public struct BrowseFeedOrderSheetView: View {
     }
 
     private func persistChanges() {
+        guard !store.isAppLocked else { return }
         let newOrder = orderedFeeds
         let newHidden = orderedFeeds.filter { hiddenFeeds.contains($0) }
         Task {
+            guard !store.isAppLocked else { return }
             await store.updateSettings {
                 $0.browseFeedOrder = newOrder
                 $0.hiddenFeedSources = newHidden

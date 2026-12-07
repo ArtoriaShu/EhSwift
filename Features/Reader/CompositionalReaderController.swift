@@ -1,66 +1,8 @@
+#if os(iOS)
 import ComicCore
 import ImageIO
 import SwiftUI
 import UIKit
-
-// MARK: - Reader Slot Model (Single Page & Dual-Page Spreads)
-
-public struct ReaderPageSlot: Hashable, Sendable {
-    public let primaryPageIndex: Int
-    public let secondaryPageIndex: Int?
-
-    public var pageIndices: [Int] {
-        if let secondaryPageIndex {
-            return [primaryPageIndex, secondaryPageIndex]
-        }
-        return [primaryPageIndex]
-    }
-
-    public var displayRangeLabel: String {
-        if let secondaryPageIndex {
-            return "\(primaryPageIndex + 1)–\(secondaryPageIndex + 1)"
-        }
-        return "\(primaryPageIndex + 1)"
-    }
-}
-
-public enum ReaderSlotBuilder {
-    public static func buildSlots(
-        pageCount: Int,
-        direction: ReadingDirection,
-        firstPageAlone: Bool
-    ) -> [ReaderPageSlot] {
-        guard pageCount > 0 else { return [] }
-        guard direction.isDualPage else {
-            return (0..<pageCount).map { ReaderPageSlot(primaryPageIndex: $0, secondaryPageIndex: nil) }
-        }
-
-        var slots: [ReaderPageSlot] = []
-        var cursor = 0
-        if firstPageAlone {
-            slots.append(ReaderPageSlot(primaryPageIndex: 0, secondaryPageIndex: nil))
-            cursor = 1
-        }
-        while cursor < pageCount {
-            let next = cursor + 1
-            if next < pageCount {
-                slots.append(ReaderPageSlot(primaryPageIndex: cursor, secondaryPageIndex: next))
-                cursor += 2
-            } else {
-                slots.append(ReaderPageSlot(primaryPageIndex: cursor, secondaryPageIndex: nil))
-                cursor += 1
-            }
-        }
-        return slots
-    }
-
-    public static func slotIndex(containing pageIndex: Int, in slots: [ReaderPageSlot]) -> Int {
-        if let match = slots.firstIndex(where: { $0.primaryPageIndex == pageIndex || $0.secondaryPageIndex == pageIndex }) {
-            return match
-        }
-        return 0
-    }
-}
 
 // MARK: - Bounded Rendered UIImage Cache & Off-Main-Thread ImageIO / Synthetic Page Decoder
 
@@ -388,10 +330,11 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
     let retryButton = UIButton(type: .system)
 
     let doubleTapRecognizer = UITapGestureRecognizer()
+    var hasRegisteredSingleTapDependency = false
 
     var onZoomStateChanged: ((Bool, CGFloat) -> Void)?
     var onOfflineResolved: ((Bool) -> Void)?
-    var onWebtoonImageSized: (() -> Void)?
+    var onWebtoonImageSized: ((Int, CGSize) -> Void)?
     var onAccessibilityStepPage: ((Int) -> Void)?
     var onAccessibilityToggleHUD: (() -> Void)?
     var onAccessibilityClose: (() -> Void)?
@@ -557,6 +500,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
     func resetZoom(animated: Bool) {
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
         innerScrollView.setZoomScale(1.0, animated: shouldAnimate)
+        innerScrollView.panGestureRecognizer.isEnabled = !currentDirection.isVertical
         onZoomStateChanged?(false, 1.0)
         updateAccessibilityMetadata()
     }
@@ -649,22 +593,18 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
 
         innerScrollView.setZoomScale(1.0, animated: false)
         innerScrollView.contentOffset = .zero
+        innerScrollView.bounces = !direction.isVertical
+        innerScrollView.alwaysBounceHorizontal = false
+        innerScrollView.alwaysBounceVertical = false
+        innerScrollView.isDirectionalLockEnabled = true
+        innerScrollView.panGestureRecognizer.isEnabled = !direction.isVertical
         updatePageFitConstraints()
         startLoadingSlot(invalidateFirst: false, reloadWithAlternateNode: false)
     }
 
     override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-        let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
-        guard currentDirection.isVertical else { return attrs }
-        let width = max(1, attrs.frame.width)
-        if let img = primaryImageView.image, img.size.width > 0, img.size.height > 0 {
-            let naturalHeight = (width * (img.size.height / img.size.width)).rounded()
-            attrs.frame.size.height = max(200, min(naturalHeight, width * 12))
-        } else if let gallery = currentGallery {
-            let ratio = CGFloat(max(0.55, min(gallery.coverAspectRatio, 1.45)))
-            attrs.frame.size.height = max(260, (width / ratio).rounded())
-        }
-        return attrs
+        guard !currentDirection.isVertical else { return layoutAttributes }
+        return super.preferredLayoutAttributesFitting(layoutAttributes)
     }
 
     func forceReloadCurrentSlot(switchAlternateNode: Bool = true) {
@@ -690,9 +630,6 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         let rightIndex = isRTLSpread ? slot.primaryPageIndex : slot.secondaryPageIndex
 
         secondaryImageView.isHidden = (rightIndex == nil)
-        primaryImageView.image = nil
-        secondaryImageView.image = nil
-        activityIndicator.startAnimating()
 
         let galleryID = gallery.id
         let galleryTitle = gallery.title
@@ -706,6 +643,54 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
         let maxPixelSize = preferOriginal ? 4096 : ReaderRenderedImageCache.defaultMaxPixelSize
         let optionsFetcher = currentFetchPageWithOptions
         let allowSynthetic = (service.mode == .mockSanitized || gallery.token.hasPrefix("mocktok"))
+
+        // Synchronous RAM cache fast-path: eliminates blank flashes, spinner flicker,
+        // and async layout jumps when scrolling back and forth or after prefetching.
+        if !invalidateFirst && !reloadWithAlternateNode {
+            func lookupSync(_ idx: Int) -> (image: UIImage, isOffline: Bool)? {
+                if let offlineImg = ReaderRenderedImageCache.shared.image(
+                    galleryID: galleryID,
+                    pageIndex: idx,
+                    isOffline: true,
+                    preferOriginal: preferOriginal
+                ) {
+                    return (offlineImg, true)
+                }
+                if let netImg = ReaderRenderedImageCache.shared.image(
+                    galleryID: galleryID,
+                    pageIndex: idx,
+                    isOffline: false,
+                    preferOriginal: preferOriginal
+                ) {
+                    return (netImg, false)
+                }
+                return nil
+            }
+            let syncLeft = leftIndex.flatMap(lookupSync)
+            let syncRight = rightIndex.flatMap(lookupSync)
+            let leftReady = (leftIndex == nil || syncLeft != nil)
+            let rightReady = (rightIndex == nil || syncRight != nil)
+            if leftReady && rightReady {
+                primaryImageView.image = syncLeft?.image
+                secondaryImageView.image = syncRight?.image
+                let resolvedOffline = (syncLeft?.isOffline ?? false) || (syncRight?.isOffline ?? false)
+                currentIsOfflineLocal = resolvedOffline
+                activityIndicator.stopAnimating()
+                errorContainer.isHidden = true
+                currentErrorMessage = nil
+                updatePageFitConstraints()
+                if currentDirection.isVertical, let pIdx = leftIndex, let imgL = syncLeft?.image {
+                    onWebtoonImageSized?(pIdx, imgL.size)
+                }
+                onOfflineResolved?(resolvedOffline)
+                updateAccessibilityMetadata()
+                return
+            }
+        }
+
+        primaryImageView.image = nil
+        secondaryImageView.image = nil
+        activityIndicator.startAnimating()
 
         let offlineLookup: @Sendable (String, Int) async -> ComicPageAsset? = { gID, pIdx in
             await downloadEngine.localPageAsset(galleryID: gID, pageIndex: pIdx)
@@ -890,8 +875,8 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
                 self.errorContainer.isHidden = true
                 self.currentErrorMessage = nil
                 self.updatePageFitConstraints()
-                if self.currentDirection.isVertical {
-                    self.onWebtoonImageSized?()
+                if self.currentDirection.isVertical, let pIdx = leftIndex, let imgL = finalLeft {
+                    self.onWebtoonImageSized?(pIdx, imgL.size)
                 }
                 self.onOfflineResolved?(resolvedOffline)
                 self.updateAccessibilityMetadata()
@@ -939,6 +924,7 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
             )
             innerScrollView.zoom(to: zoomRect, animated: animated)
         }
+        innerScrollView.panGestureRecognizer.isEnabled = !currentDirection.isVertical || isZoomed
         onZoomStateChanged?(isZoomed, innerScrollView.zoomScale)
         updateAccessibilityMetadata()
     }
@@ -950,11 +936,14 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        scrollView.panGestureRecognizer.isEnabled = !currentDirection.isVertical || isZoomed
         onZoomStateChanged?(isZoomed, scrollView.zoomScale)
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        onZoomStateChanged?(scale > 1.02, scale)
+        let zoomed = scale > 1.02
+        scrollView.panGestureRecognizer.isEnabled = !currentDirection.isVertical || zoomed
+        onZoomStateChanged?(zoomed, scale)
         updateAccessibilityMetadata()
     }
 
@@ -1040,6 +1029,8 @@ final class ReaderPageCell: UICollectionViewCell, UIScrollViewDelegate {
 public final class CompositionalReaderViewController: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegate,
+    UICollectionViewDelegateFlowLayout,
+    UICollectionViewDataSourcePrefetching,
     UIGestureRecognizerDelegate
 {
     private let gallery: GallerySummary
@@ -1065,7 +1056,10 @@ public final class CompositionalReaderViewController: UIViewController,
     private var currentLogicalSlotIndex: Int = 0
     private var hasPerformedInitialScroll = false
     private var isZoomLocked = false
+    private var isProgrammaticScrollInFlight = false
     private var lastLayoutSize: CGSize = .zero
+    private var knownAspectRatioByPage: [Int: CGFloat] = [:]
+    private var prefetchTasksByPage: [Int: Task<Void, Never>] = [:]
 
     private var collectionView: UICollectionView!
     private let singleTapRecognizer = UITapGestureRecognizer()
@@ -1150,15 +1144,19 @@ public final class CompositionalReaderViewController: UIViewController,
         }
         onEffectiveDirectionChanged?(readingDirection)
 
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeCompositionalLayout())
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: makeCollectionLayout())
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.showsVerticalScrollIndicator = readingDirection.isVertical
         collectionView.isPagingEnabled = !readingDirection.isVertical
+        collectionView.alwaysBounceVertical = readingDirection.isVertical
+        collectionView.alwaysBounceHorizontal = !readingDirection.isVertical
+        collectionView.isDirectionalLockEnabled = true
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.register(ReaderPageCell.self, forCellWithReuseIdentifier: ReaderPageCell.reuseIdentifier)
         view.addSubview(collectionView)
 
@@ -1187,10 +1185,14 @@ public final class CompositionalReaderViewController: UIViewController,
         }
     }
 
+    private var pendingWebtoonOffsetDeltaY: CGFloat = 0
+    private var hasScheduledWebtoonLayoutFlush = false
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let currentSize = view.bounds.size
         if currentSize.width > 0 && currentSize.height > 0 && currentSize != lastLayoutSize {
+            let widthChanged = abs(currentSize.width - lastLayoutSize.width) > 0.5
             lastLayoutSize = currentSize
             let targetEffective = effectiveDirection(for: currentSize)
             if targetEffective != readingDirection {
@@ -1198,12 +1200,29 @@ public final class CompositionalReaderViewController: UIViewController,
                     ? slots[currentLogicalSlotIndex].primaryPageIndex
                     : 0
                 applyDirectionAndLayoutChange(newDirection: targetEffective, preservingPage: preservePage)
+            } else if widthChanged && readingDirection.isVertical {
+                let context = UICollectionViewFlowLayoutInvalidationContext()
+                context.invalidateFlowLayoutDelegateMetrics = true
+                context.invalidateFlowLayoutAttributes = true
+                collectionView.collectionViewLayout.invalidateLayout(with: context)
             }
         }
         if !hasPerformedInitialScroll, collectionView.bounds.width > 0, !slots.isEmpty {
             hasPerformedInitialScroll = true
             scrollToLogicalSlot(currentLogicalSlotIndex, animated: false)
         }
+    }
+
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        cancelAllPrefetchTasks()
+    }
+
+    private func cancelAllPrefetchTasks() {
+        for task in prefetchTasksByPage.values {
+            task.cancel()
+        }
+        prefetchTasksByPage.removeAll()
     }
 
     public override func viewWillTransition(
@@ -1237,6 +1256,10 @@ public final class CompositionalReaderViewController: UIViewController,
     // MARK: - SwiftUI Configuration Sync
 
     private func applyDirectionAndLayoutChange(newDirection: ReadingDirection, preservingPage page: Int) {
+        cancelAllPrefetchTasks()
+        pendingWebtoonOffsetDeltaY = 0
+        hasScheduledWebtoonLayoutFlush = false
+        isProgrammaticScrollInFlight = false
         self.readingDirection = newDirection
         rebuildSlots(preservingPage: page)
 
@@ -1244,7 +1267,11 @@ public final class CompositionalReaderViewController: UIViewController,
         collectionView.isScrollEnabled = true
         collectionView.isPagingEnabled = !readingDirection.isVertical
         collectionView.showsVerticalScrollIndicator = readingDirection.isVertical
-        collectionView.setCollectionViewLayout(makeCompositionalLayout(), animated: false)
+        collectionView.setCollectionViewLayout(makeCollectionLayout(), animated: false)
+        collectionView.alwaysBounceVertical = readingDirection.isVertical
+        collectionView.alwaysBounceHorizontal = !readingDirection.isVertical
+        collectionView.isDirectionalLockEnabled = true
+        collectionView.contentOffset = .zero
         collectionView.reloadData()
         collectionView.layoutIfNeeded()
         scrollToLogicalSlot(currentLogicalSlotIndex, animated: false)
@@ -1300,20 +1327,22 @@ public final class CompositionalReaderViewController: UIViewController,
                 : requestedPageIndex
             self.firstPageAloneInSpread = firstPageAloneInSpread
             applyDirectionAndLayoutChange(newDirection: targetEffectiveDirection, preservingPage: preservePage)
-        } else {
-            if preferOriginalChanged {
-                collectionView.reloadData()
-            } else if fitModeChanged {
-                for cell in collectionView.visibleCells {
-                    (cell as? ReaderPageCell)?.applyPageFitMode(pageFitMode)
-                }
-            }
-            let targetSlot = ReaderSlotBuilder.slotIndex(containing: requestedPageIndex, in: slots)
-            if targetSlot != currentLogicalSlotIndex {
-                currentLogicalSlotIndex = targetSlot
-                scrollToLogicalSlot(targetSlot, animated: !UIAccessibility.isReduceMotionEnabled)
+        } else if preferOriginalChanged {
+            cancelAllPrefetchTasks()
+            collectionView.reloadData()
+        } else if fitModeChanged {
+            for cell in collectionView.visibleCells {
+                (cell as? ReaderPageCell)?.applyPageFitMode(pageFitMode)
             }
         }
+    }
+
+    func jumpToPage(_ pageIndex: Int, animated: Bool) {
+        guard !slots.isEmpty else { return }
+        let targetSlot = ReaderSlotBuilder.slotIndex(containing: pageIndex, in: slots)
+        currentLogicalSlotIndex = targetSlot
+        isProgrammaticScrollInFlight = animated
+        scrollToLogicalSlot(targetSlot, animated: animated)
     }
 
     func setLocalization(_ l10n: L10n) {
@@ -1350,8 +1379,10 @@ public final class CompositionalReaderViewController: UIViewController,
             return
         }
         let next = currentLogicalSlotIndex + 1
+        let animated = !UIAccessibility.isReduceMotionEnabled
         currentLogicalSlotIndex = next
-        scrollToLogicalSlot(next, animated: !UIAccessibility.isReduceMotionEnabled)
+        isProgrammaticScrollInFlight = animated
+        scrollToLogicalSlot(next, animated: animated)
         notifyCurrentPage()
         if next >= slots.count - 1 {
             onAutoReadReachedEnd?()
@@ -1396,41 +1427,95 @@ public final class CompositionalReaderViewController: UIViewController,
         return readingDirection.isRTL ? (slots.count - 1 - clamped) : clamped
     }
 
-    private func makeCompositionalLayout() -> UICollectionViewCompositionalLayout {
-        let direction = self.readingDirection
-        let ratio = CGFloat(max(0.55, min(gallery.coverAspectRatio, 1.45)))
-        let spacing = CGFloat(max(0, webtoonPageSpacing))
+    private func verticalItemHeight(forLogicalSlot logicalIdx: Int, width: CGFloat) -> CGFloat {
+        let safeWidth = max(1, width)
+        let pageIndex = slots.indices.contains(logicalIdx) ? slots[logicalIdx].primaryPageIndex : logicalIdx
+        let aspect: CGFloat
+        if let known = knownAspectRatioByPage[pageIndex], known > 0.05 {
+            aspect = max(0.08, min(known, 5.0))
+        } else {
+            aspect = CGFloat(max(0.55, min(gallery.coverAspectRatio, 1.45)))
+        }
+        return max(200, min((safeWidth / aspect).rounded(), safeWidth * 12))
+    }
 
+    private func handleWebtoonImageSized(pageIndex: Int, imageSize: CGSize) {
+        guard readingDirection.isVertical, imageSize.width > 0, imageSize.height > 0 else { return }
+        let width = max(1, collectionView.bounds.width)
+        let newAspect = imageSize.width / imageSize.height
+        let logicalIdx = ReaderSlotBuilder.slotIndex(containing: pageIndex, in: slots)
+        let oldHeight = verticalItemHeight(forLogicalSlot: logicalIdx, width: width)
+        knownAspectRatioByPage[pageIndex] = newAspect
+        let newHeight = verticalItemHeight(forLogicalSlot: logicalIdx, width: width)
+        let delta = newHeight - oldHeight
+        guard abs(delta) >= 1.0 else { return }
+
+        let displayIdx = displayIndex(forLogicalSlot: logicalIdx)
+        let indexPath = IndexPath(item: displayIdx, section: 0)
+        let shouldCompensateOffset: Bool
+        if let attrs = collectionView.layoutAttributesForItem(at: indexPath) {
+            shouldCompensateOffset = attrs.frame.minY < collectionView.contentOffset.y - 0.5
+        } else {
+            shouldCompensateOffset = logicalIdx < currentLogicalSlotIndex
+        }
+        if shouldCompensateOffset {
+            pendingWebtoonOffsetDeltaY += delta
+        }
+
+        guard !hasScheduledWebtoonLayoutFlush else { return }
+        hasScheduledWebtoonLayoutFlush = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.readingDirection.isVertical else { return }
+            self.hasScheduledWebtoonLayoutFlush = false
+            let offsetDelta = self.pendingWebtoonOffsetDeltaY
+            self.pendingWebtoonOffsetDeltaY = 0
+            let previousOffsetY = self.collectionView.contentOffset.y
+
+            UIView.performWithoutAnimation {
+                let context = UICollectionViewFlowLayoutInvalidationContext()
+                context.invalidateFlowLayoutDelegateMetrics = true
+                context.invalidateFlowLayoutAttributes = true
+                self.collectionView.collectionViewLayout.invalidateLayout(with: context)
+                if abs(offsetDelta) >= 0.5 {
+                    self.collectionView.layoutIfNeeded()
+                    let maxOffsetY = max(0, self.collectionView.contentSize.height - self.collectionView.bounds.height)
+                    let adjustedY = min(max(0, previousOffsetY + offsetDelta), maxOffsetY)
+                    if abs(self.collectionView.contentOffset.y - adjustedY) > 0.5 || abs(self.collectionView.contentOffset.x) > 0.01 {
+                        self.collectionView.contentOffset = CGPoint(x: 0, y: adjustedY)
+                    }
+                }
+            }
+        }
+    }
+
+    private func makeCollectionLayout() -> UICollectionViewLayout {
+        if readingDirection.isVertical {
+            // Deterministic flow layout (zero Auto Layout self-sizing thrashing) with exact
+            // cached per-page aspect heights and scroll-anchored height updates.
+            let flow = UICollectionViewFlowLayout()
+            flow.scrollDirection = .vertical
+            flow.estimatedItemSize = .zero
+            flow.minimumInteritemSpacing = 0
+            flow.minimumLineSpacing = CGFloat(max(0, webtoonPageSpacing))
+            flow.sectionInset = .zero
+            return flow
+        }
+
+        // Full-viewport horizontal paging (RTL, LTR, Dual-Page RTL, Dual-Page LTR)
         let config = UICollectionViewCompositionalLayoutConfiguration()
-        config.scrollDirection = direction.isVertical ? .vertical : .horizontal
+        config.scrollDirection = .horizontal
         config.interSectionSpacing = 0
 
-        return UICollectionViewCompositionalLayout(sectionProvider: { _, environment in
-            if direction.isVertical {
-                // Continuous Webtoon strip with dynamic per-page height from decoded image aspect ratios
-                let width = max(1, environment.container.effectiveContentSize.width)
-                let estimatedHeight = max(260, (width / ratio).rounded())
-                let itemSize = NSCollectionLayoutSize(
-                    widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .estimated(estimatedHeight)
-                )
-                let item = NSCollectionLayoutItem(layoutSize: itemSize)
-                let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
-                let section = NSCollectionLayoutSection(group: group)
-                section.interGroupSpacing = spacing
-                return section
-            } else {
-                // Full-viewport horizontal paging (RTL, LTR, Dual-Page RTL, Dual-Page LTR)
-                let itemSize = NSCollectionLayoutSize(
-                    widthDimension: .fractionalWidth(1.0),
-                    heightDimension: .fractionalHeight(1.0)
-                )
-                let item = NSCollectionLayoutItem(layoutSize: itemSize)
-                let group = NSCollectionLayoutGroup.horizontal(layoutSize: itemSize, subitems: [item])
-                let section = NSCollectionLayoutSection(group: group)
-                section.interGroupSpacing = 0
-                return section
-            }
+        return UICollectionViewCompositionalLayout(sectionProvider: { _, _ in
+            let itemSize = NSCollectionLayoutSize(
+                widthDimension: .fractionalWidth(1.0),
+                heightDimension: .fractionalHeight(1.0)
+            )
+            let item = NSCollectionLayoutItem(layoutSize: itemSize)
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: itemSize, subitems: [item])
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = 0
+            return section
         }, configuration: config)
     }
 
@@ -1445,8 +1530,10 @@ public final class CompositionalReaderViewController: UIViewController,
     private func stepLogicalSlot(by delta: Int) {
         let next = max(0, min(currentLogicalSlotIndex + delta, max(0, slots.count - 1)))
         guard next != currentLogicalSlotIndex else { return }
+        let animated = !UIAccessibility.isReduceMotionEnabled
         currentLogicalSlotIndex = next
-        scrollToLogicalSlot(next, animated: !UIAccessibility.isReduceMotionEnabled)
+        isProgrammaticScrollInFlight = animated
+        scrollToLogicalSlot(next, animated: animated)
         notifyCurrentPage()
     }
 
@@ -1583,27 +1670,16 @@ public final class CompositionalReaderViewController: UIViewController,
         let logicalIdx = logicalSlotIndex(forDisplayIndex: indexPath.item)
         let slot = slots[logicalIdx]
 
-        cell.configure(
-            gallery: gallery,
-            slot: slot,
-            direction: readingDirection,
-            preloadAhead: preloadAheadCount,
-            pageFitMode: pageFitMode,
-            preferOriginal: preferOriginalImage,
-            pageCache: pageCache,
-            downloadEngine: downloadEngine,
-            service: service,
-            fetchPageWithOptions: fetchPageWithOptions,
-            l10n: l10n
-        )
-
-        cell.onWebtoonImageSized = { [weak self] in
-            guard let self, self.readingDirection.isVertical else { return }
-            self.collectionView.collectionViewLayout.invalidateLayout()
+        // Wire callbacks before configure so synchronous RAM-cache hits report aspect ratio & offline status cleanly.
+        cell.onWebtoonImageSized = { [weak self] pageIndex, imageSize in
+            self?.handleWebtoonImageSized(pageIndex: pageIndex, imageSize: imageSize)
         }
 
-        // Single-tap strictly waits for focal double-tap to fail
-        singleTapRecognizer.require(toFail: cell.doubleTapRecognizer)
+        // Single-tap strictly waits for focal double-tap to fail (register once per cell instance)
+        if !cell.hasRegisteredSingleTapDependency {
+            singleTapRecognizer.require(toFail: cell.doubleTapRecognizer)
+            cell.hasRegisteredSingleTapDependency = true
+        }
 
         // Zoomed-pan lock: disables outer collection view scroll whenever zoomed > 1.02
         cell.onZoomStateChanged = { [weak self] zoomed, scale in
@@ -1630,14 +1706,143 @@ public final class CompositionalReaderViewController: UIViewController,
             self?.onRequestDismiss?()
         }
 
+        cell.configure(
+            gallery: gallery,
+            slot: slot,
+            direction: readingDirection,
+            preloadAhead: preloadAheadCount,
+            pageFitMode: pageFitMode,
+            preferOriginal: preferOriginalImage,
+            pageCache: pageCache,
+            downloadEngine: downloadEngine,
+            service: service,
+            fetchPageWithOptions: fetchPageWithOptions,
+            l10n: l10n
+        )
+
         return cell
     }
 
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+        let width = max(1, collectionView.bounds.width)
+        if readingDirection.isVertical {
+            let logicalIdx = logicalSlotIndex(forDisplayIndex: indexPath.item)
+            return CGSize(width: width, height: verticalItemHeight(forLogicalSlot: logicalIdx, width: width))
+        }
+        return CGSize(width: width, height: max(1, collectionView.bounds.height))
+    }
+
+    // MARK: - Off-Main-Thread Page Prefetching
+
+    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let gallery = self.gallery
+        let pageCache = self.pageCache
+        let downloadEngine = self.downloadEngine
+        let service = self.service
+        let fetchPageWithOptions = self.fetchPageWithOptions
+        let preloadAhead = self.preloadAheadCount
+        let preferOriginal = self.preferOriginalImage
+        let maxPixelSize = preferOriginal ? 4096 : ReaderRenderedImageCache.defaultMaxPixelSize
+        let allowSynthetic = (service.mode == .mockSanitized || gallery.token.hasPrefix("mocktok"))
+
+        for indexPath in indexPaths {
+            let logicalIdx = logicalSlotIndex(forDisplayIndex: indexPath.item)
+            guard slots.indices.contains(logicalIdx) else { continue }
+            for pageIndex in slots[logicalIdx].pageIndices {
+                guard prefetchTasksByPage[pageIndex] == nil else { continue }
+                if ReaderRenderedImageCache.shared.image(galleryID: gallery.id, pageIndex: pageIndex, isOffline: true, preferOriginal: preferOriginal) != nil
+                    || ReaderRenderedImageCache.shared.image(galleryID: gallery.id, pageIndex: pageIndex, isOffline: false, preferOriginal: preferOriginal) != nil {
+                    continue
+                }
+
+                let task = Task(priority: .utility) { [weak self] in
+                    defer {
+                        Task { @MainActor [weak self] in
+                            self?.prefetchTasksByPage.removeValue(forKey: pageIndex)
+                        }
+                    }
+                    let offlineLookup: @Sendable (String, Int) async -> ComicPageAsset? = { gID, pIdx in
+                        await downloadEngine.localPageAsset(galleryID: gID, pageIndex: pIdx)
+                    }
+                    do {
+                        let asset: ComicPageAsset
+                        if preferOriginal, let optionsFetcher = fetchPageWithOptions {
+                            if let offline = await offlineLookup(gallery.id, pageIndex) {
+                                asset = offline
+                            } else {
+                                asset = try await optionsFetcher(pageIndex, false, true)
+                            }
+                        } else {
+                            asset = try await pageCache.page(
+                                galleryID: gallery.id,
+                                pageIndex: pageIndex,
+                                totalPages: gallery.pageCount,
+                                preloadAhead: preloadAhead,
+                                service: service,
+                                offlineLookup: offlineLookup
+                            )
+                        }
+                        try Task.checkCancellation()
+                        let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+                            if Task.isCancelled { return nil }
+                            return ReaderRenderedImageCache.decodeOrRenderPage(
+                                asset: asset,
+                                galleryTitle: gallery.title,
+                                categoryLabel: gallery.category.displayName,
+                                languageLabel: gallery.language,
+                                paletteHexes: gallery.coverPalette,
+                                totalPages: gallery.pageCount,
+                                aspectRatio: gallery.coverAspectRatio,
+                                maxPixelSize: maxPixelSize,
+                                allowSyntheticFallback: allowSynthetic
+                            )
+                        }.value
+                        guard let decoded, !Task.isCancelled else { return }
+                        await MainActor.run { [weak self] in
+                            ReaderRenderedImageCache.shared.store(
+                                decoded,
+                                galleryID: gallery.id,
+                                pageIndex: asset.pageIndex,
+                                isOffline: asset.isOfflineLocal,
+                                preferOriginal: preferOriginal
+                            )
+                            self?.handleWebtoonImageSized(pageIndex: asset.pageIndex, imageSize: decoded.size)
+                        }
+                    } catch {
+                        // Prefetch failures are non-fatal; visible cell load surfaces errors cleanly.
+                    }
+                }
+                prefetchTasksByPage[pageIndex] = task
+            }
+        }
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            let logicalIdx = logicalSlotIndex(forDisplayIndex: indexPath.item)
+            guard slots.indices.contains(logicalIdx) else { continue }
+            for pageIndex in slots[logicalIdx].pageIndices {
+                prefetchTasksByPage.removeValue(forKey: pageIndex)?.cancel()
+            }
+        }
+    }
+
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isProgrammaticScrollInFlight = false
         onUserDidDrag?()
     }
 
+    public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        isProgrammaticScrollInFlight = false
+        syncVisibleSlotFromScrollPosition()
+    }
+
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        isProgrammaticScrollInFlight = false
         syncVisibleSlotFromScrollPosition()
     }
 
@@ -1649,7 +1854,12 @@ public final class CompositionalReaderViewController: UIViewController,
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if readingDirection.isVertical {
-            syncVisibleSlotFromScrollPosition()
+            if abs(scrollView.contentOffset.x) > 0.01 {
+                scrollView.contentOffset.x = 0
+            }
+            if !isProgrammaticScrollInFlight {
+                syncVisibleSlotFromScrollPosition()
+            }
         }
     }
 
@@ -1695,6 +1905,7 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
     @Binding public var isCurrentPageOffline: Bool
     @Binding public var effectiveReadingDirection: ReadingDirection
 
+    public let jumpCommandToken: Int
     public let resetZoomToken: Int
     public let reloadPageToken: Int
     public let autoReadStepToken: Int
@@ -1769,6 +1980,10 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
             fetchPageWithOptions: fetchPageWithOptions,
             requestedPageIndex: currentPageIndex
         )
+        if context.coordinator.lastJumpCommandToken != jumpCommandToken {
+            context.coordinator.lastJumpCommandToken = jumpCommandToken
+            uiViewController.jumpToPage(currentPageIndex, animated: !UIAccessibility.isReduceMotionEnabled)
+        }
         if context.coordinator.lastResetZoomToken != resetZoomToken {
             context.coordinator.lastResetZoomToken = resetZoomToken
             uiViewController.resetActiveCellZoom()
@@ -1785,6 +2000,7 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
 
     public func makeCoordinator() -> Coordinator {
         Coordinator(
+            lastJumpCommandToken: jumpCommandToken,
             lastResetZoomToken: resetZoomToken,
             lastReloadPageToken: reloadPageToken,
             lastAutoReadStepToken: autoReadStepToken
@@ -1792,14 +2008,17 @@ public struct CompositionalReaderRepresentable: UIViewControllerRepresentable {
     }
 
     public final class Coordinator {
+        var lastJumpCommandToken: Int
         var lastResetZoomToken: Int
         var lastReloadPageToken: Int
         var lastAutoReadStepToken: Int
 
-        init(lastResetZoomToken: Int, lastReloadPageToken: Int, lastAutoReadStepToken: Int) {
+        init(lastJumpCommandToken: Int, lastResetZoomToken: Int, lastReloadPageToken: Int, lastAutoReadStepToken: Int) {
+            self.lastJumpCommandToken = lastJumpCommandToken
             self.lastResetZoomToken = lastResetZoomToken
             self.lastReloadPageToken = lastReloadPageToken
             self.lastAutoReadStepToken = lastAutoReadStepToken
         }
     }
 }
+#endif
