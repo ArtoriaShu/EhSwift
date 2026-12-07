@@ -27,6 +27,15 @@
       },
       "versions": [
         {
+          "version": "1.0.3",
+          "buildVersion": "4",
+          "date": "2026-12-07T15:17:51Z",
+          "localizedDescription": "**Full Changelog**: https://github.com/ArtoriaShu/EhSwift/compare/v1.0.2...v1.0.3",
+          "downloadURL": "https://github.com/ArtoriaShu/EhSwift/releases/download/v1.0.3/EhSwift-v1.0.3-unsigned.ipa",
+          "size": 4226912,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.0.2",
           "buildVersion": "3",
           "date": "2026-12-02T10:36:27Z",
