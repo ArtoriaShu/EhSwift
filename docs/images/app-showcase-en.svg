@@ -1,0 +1,293 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 660" width="1120" height="660">
+  <defs>
+    <linearGradient id="canvas-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EEF2F7"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="cover-1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="cover-2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="cover-3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="cover-4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6D28D9"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="cover-5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#BE123C"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="cover-6" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="reader-art" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#134E4A"/>
+      <stop offset="55%" stop-color="#2B7A78"/>
+      <stop offset="100%" stop-color="#F5D0A9"/>
+    </linearGradient>
+    <filter id="win-shadow" x="-6%" y="-6%" width="114%" height="118%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#0F172A" flood-opacity="0.16"/>
+    </filter>
+    <filter id="phone-shadow" x="-12%" y="-8%" width="128%" height="122%">
+      <feDropShadow dx="-6" dy="22" stdDeviation="22" flood-color="#0F172A" flood-opacity="0.24"/>
+    </filter>
+    <clipPath id="mac-clip">
+      <rect x="28" y="28" width="844" height="580" rx="16"/>
+    </clipPath>
+    <clipPath id="phone-clip">
+      <rect x="812" y="74" width="272" height="552" rx="36"/>
+    </clipPath>
+  </defs>
+
+  <!-- Soft Canvas -->
+  <rect width="1120" height="660" rx="18" fill="url(#canvas-bg)"/>
+
+  <!-- LEFT: macOS / iPadOS Adaptive Split Workspace -->
+  <g filter="url(#win-shadow)">
+    <rect x="28" y="28" width="844" height="580" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+  </g>
+
+  <g clip-path="url(#mac-clip)" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Helvetica Neue, sans-serif">
+    <!-- Top Unified Titlebar -->
+    <rect x="28" y="28" width="844" height="54" fill="#F8FAFC"/>
+    <line x1="28" y1="82" x2="872" y2="82" stroke="#E2E8F0" stroke-width="1"/>
+
+    <!-- Window Traffic Lights -->
+    <circle cx="52" cy="55" r="6" fill="#FF5F57" stroke="#E0443E" stroke-width="0.6"/>
+    <circle cx="72" cy="55" r="6" fill="#FEBC2E" stroke="#D89E24" stroke-width="0.6"/>
+    <circle cx="92" cy="55" r="6" fill="#28C840" stroke="#1AAB29" stroke-width="0.6"/>
+
+    <!-- Feed Segmented Control -->
+    <rect x="234" y="40" width="292" height="30" rx="9" fill="#E2E8F0" opacity="0.75"/>
+    <rect x="237" y="43" width="68" height="24" rx="7" fill="#FFFFFF"/>
+    <text x="271" y="59" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0F172A">Latest</text>
+    <text x="341" y="59" text-anchor="middle" font-size="11.5" font-weight="500" fill="#475569">Watched</text>
+    <text x="415" y="59" text-anchor="middle" font-size="11.5" font-weight="500" fill="#475569">Popular</text>
+    <text x="488" y="59" text-anchor="middle" font-size="11.5" font-weight="500" fill="#475569">Toplist</text>
+
+    <!-- Search Input -->
+    <rect x="544" y="40" width="212" height="30" rx="9" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <text x="558" y="59" font-size="11.5" fill="#64748B">language:"chinese$" …</text>
+
+    <!-- Layout Switch Pill -->
+    <rect x="768" y="40" width="82" height="30" rx="9" fill="#F0FDFA" stroke="#99F6E4"/>
+    <text x="809" y="59" text-anchor="middle" font-size="11" font-weight="600" fill="#0F766E">Grid · 3</text>
+
+    <!-- LEFT SIDEBAR -->
+    <rect x="28" y="82" width="186" height="526" fill="#F1F5F9"/>
+    <line x1="214" y1="82" x2="214" y2="608" stroke="#CBD5E1" stroke-width="1"/>
+
+    <text x="46" y="109" font-size="10.5" font-weight="700" fill="#64748B" letter-spacing="0.6">LIBRARY</text>
+
+    <!-- Active Item: Browse -->
+    <rect x="38" y="119" width="166" height="32" rx="8" fill="#CCFBF1"/>
+    <circle cx="56" cy="135" r="4.5" fill="#0F766E"/>
+    <text x="70" y="139" font-size="12.5" font-weight="600" fill="#0F766E">Browse</text>
+    <text x="192" y="139" text-anchor="end" font-size="10.5" fill="#0F766E" opacity="0.7">⌘1</text>
+
+    <!-- Other Sidebar Destinations -->
+    <circle cx="56" cy="171" r="4" fill="#94A3B8"/>
+    <text x="70" y="175" font-size="12.5" fill="#334155">Favorites</text>
+    <text x="192" y="175" text-anchor="end" font-size="10.5" fill="#94A3B8">⌘2</text>
+
+    <circle cx="56" cy="205" r="4" fill="#94A3B8"/>
+    <text x="70" y="209" font-size="12.5" fill="#334155">History</text>
+    <text x="192" y="209" text-anchor="end" font-size="10.5" fill="#94A3B8">⌘3</text>
+
+    <circle cx="56" cy="239" r="4" fill="#94A3B8"/>
+    <text x="70" y="243" font-size="12.5" fill="#334155">Downloads</text>
+    <rect x="164" y="230" width="28" height="17" rx="8.5" fill="#E2E8F0"/>
+    <text x="178" y="242" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">14</text>
+
+    <circle cx="56" cy="273" r="4" fill="#94A3B8"/>
+    <text x="70" y="277" font-size="12.5" fill="#334155">Account</text>
+    <text x="192" y="277" text-anchor="end" font-size="10.5" fill="#94A3B8">⌘5</text>
+
+    <circle cx="56" cy="307" r="4" fill="#94A3B8"/>
+    <text x="70" y="311" font-size="12.5" fill="#334155">Settings</text>
+    <text x="192" y="311" text-anchor="end" font-size="10.5" fill="#94A3B8">⌘6</text>
+
+    <line x1="42" y1="336" x2="200" y2="336" stroke="#E2E8F0"/>
+    <text x="46" y="358" font-size="10.5" font-weight="700" fill="#64748B" letter-spacing="0.6">QUICK SEARCHES</text>
+
+    <rect x="42" y="370" width="158" height="26" rx="7" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="54" y="387" font-size="11.5" fill="#334155">★ Non-H · 4.5+</text>
+
+    <rect x="42" y="404" width="158" height="26" rx="7" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="54" y="421" font-size="11.5" fill="#334155">★ Artist CG · CN</text>
+
+    <rect x="42" y="438" width="158" height="26" rx="7" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="54" y="455" font-size="11.5" fill="#334155">★ Weekly Toplist</text>
+
+    <!-- Sidebar Status Footer -->
+    <line x1="28" y1="538" x2="214" y2="538" stroke="#E2E8F0"/>
+    <rect x="42" y="550" width="84" height="20" rx="10" fill="#DCFCE7"/>
+    <text x="84" y="564" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803D">● Live EH</text>
+    <rect x="132" y="550" width="68" height="20" rx="10" fill="#E0F2FE"/>
+    <text x="166" y="564" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0369A1">Tag DB ✓</text>
+    <text x="44" y="592" font-size="10.5" fill="#64748B">macOS 15 · iPadOS 18</text>
+
+    <!-- MAIN CATALOG AREA -->
+    <rect x="215" y="82" width="657" height="526" fill="#FFFFFF"/>
+
+    <!-- Active Filter Bar -->
+    <rect x="215" y="82" width="657" height="40" fill="#F8FAFC"/>
+    <line x1="215" y1="122" x2="872" y2="122" stroke="#E2E8F0"/>
+    <rect x="232" y="92" width="76" height="20" rx="10" fill="#CCFBF1"/>
+    <text x="270" y="106" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0F766E">Doujinshi</text>
+    <rect x="316" y="92" width="58" height="20" rx="10" fill="#DBEAFE"/>
+    <text x="345" y="106" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">Manga</text>
+    <rect x="382" y="92" width="68" height="20" rx="10" fill="#FEF3C7"/>
+    <text x="416" y="106" text-anchor="middle" font-size="10.5" font-weight="600" fill="#B45309">Artist CG</text>
+    <rect x="458" y="92" width="56" height="20" rx="10" fill="#DCFCE7"/>
+    <text x="486" y="106" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803D">Non-H</text>
+    <text x="530" y="106" font-size="11" fill="#64748B">Min ★ 4.0 · 24–200p · 10-Cat Bitmask</text>
+
+    <!-- Gallery Cards Grid (2 rows x 3 cols, clipped neatly left of iPhone) -->
+    <!-- Card 1 -->
+    <rect x="232" y="138" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="240" y="146" width="162" height="122" rx="8" fill="url(#cover-1)"/>
+    <circle cx="321" cy="196" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <path d="M240 242 Q285 208 326 234 T402 224 L402 268 L240 268 Z" fill="#0F172A" opacity="0.18"/>
+    <rect x="248" y="154" width="64" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="280" y="166.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Doujinshi</text>
+    <rect x="358" y="154" width="36" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="376" y="166.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">48p</text>
+    <text x="242" y="287" font-size="12" font-weight="700" fill="#0F172A">Summer Sketchbook</text>
+    <text x="242" y="304" font-size="10.5" fill="#64748B">Studio Kaze · ★ 4.82</text>
+    <rect x="242" y="316" width="60" height="18" rx="5" fill="#F0FDFA" stroke="#CCFBF1"/>
+    <text x="272" y="328.5" text-anchor="middle" font-size="9.5" fill="#0F766E">full color</text>
+    <rect x="308" y="316" width="54" height="18" rx="5" fill="#F1F5F9"/>
+    <text x="335" y="328.5" text-anchor="middle" font-size="9.5" fill="#475569">chinese</text>
+
+    <!-- Card 2 -->
+    <rect x="424" y="138" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="432" y="146" width="162" height="122" rx="8" fill="url(#cover-2)"/>
+    <circle cx="513" cy="196" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <path d="M432 246 Q480 210 524 236 T594 222 L594 268 L432 268 Z" fill="#0F172A" opacity="0.18"/>
+    <rect x="440" y="154" width="50" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="465" y="166.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Manga</text>
+    <rect x="546" y="154" width="40" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="566" y="166.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">112p</text>
+    <text x="434" y="287" font-size="12" font-weight="700" fill="#0F172A">Starlight Express Vol.2</text>
+    <text x="434" y="304" font-size="10.5" fill="#64748B">Aoi Works · ★ 4.76</text>
+    <rect x="434" y="316" width="66" height="18" rx="5" fill="#EFF6FF"/>
+    <text x="467" y="328.5" text-anchor="middle" font-size="9.5" fill="#1D4ED8">tankoubon</text>
+    <rect x="506" y="316" width="52" height="18" rx="5" fill="#DCFCE7"/>
+    <text x="532" y="328.5" text-anchor="middle" font-size="9.5" fill="#15803D">Offline</text>
+
+    <!-- Card 3 -->
+    <rect x="616" y="138" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="624" y="146" width="162" height="122" rx="8" fill="url(#cover-3)"/>
+    <circle cx="705" cy="196" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <rect x="632" y="154" width="62" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="663" y="166.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Artist CG</text>
+    <text x="626" y="287" font-size="12" font-weight="700" fill="#0F172A">Autumn Concept Art</text>
+    <text x="626" y="304" font-size="10.5" fill="#64748B">Mori Atelier · ★ 4.91</text>
+    <rect x="626" y="316" width="58" height="18" rx="5" fill="#FEF3C7"/>
+    <text x="655" y="328.5" text-anchor="middle" font-size="9.5" fill="#B45309">artbook</text>
+
+    <!-- Card 4 -->
+    <rect x="232" y="370" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="240" y="378" width="162" height="122" rx="8" fill="url(#cover-4)"/>
+    <circle cx="321" cy="428" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <rect x="248" y="386" width="50" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="273" y="398.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Non-H</text>
+    <rect x="358" y="386" width="36" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="376" y="398.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">64p</text>
+    <text x="242" y="519" font-size="12" font-weight="700" fill="#0F172A">Kyoto Watercolor Notes</text>
+    <text x="242" y="536" font-size="10.5" fill="#64748B">Hana Press · ★ 4.88</text>
+    <rect x="242" y="548" width="60" height="18" rx="5" fill="#F3E8FF"/>
+    <text x="272" y="560.5" text-anchor="middle" font-size="9.5" fill="#7E22CE">webtoon</text>
+
+    <!-- Card 5 -->
+    <rect x="424" y="370" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="432" y="378" width="162" height="122" rx="8" fill="url(#cover-5)"/>
+    <circle cx="513" cy="428" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <rect x="440" y="386" width="64" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="472" y="398.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Image Set</text>
+    <rect x="550" y="386" width="36" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="568" y="398.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">86p</text>
+    <text x="434" y="519" font-size="12" font-weight="700" fill="#0F172A">Crimson Architecture</text>
+    <text x="434" y="536" font-size="10.5" fill="#64748B">Ren Studio · ★ 4.65</text>
+    <rect x="434" y="548" width="64" height="18" rx="5" fill="#FFE4E6"/>
+    <text x="466" y="560.5" text-anchor="middle" font-size="9.5" fill="#BE123C">non-h</text>
+
+    <!-- Card 6 -->
+    <rect x="616" y="370" width="178" height="218" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <rect x="624" y="378" width="162" height="122" rx="8" fill="url(#cover-6)"/>
+    <circle cx="705" cy="428" r="24" fill="#FFFFFF" opacity="0.22"/>
+    <rect x="632" y="386" width="64" height="18" rx="9" fill="#0F172A" opacity="0.68"/>
+    <text x="664" y="398.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#FFFFFF">Game CG</text>
+    <text x="626" y="519" font-size="12" font-weight="700" fill="#0F172A">Emerald Isles UI Pack</text>
+    <text x="626" y="536" font-size="10.5" fill="#64748B">Nori Team · ★ 4.79</text>
+  </g>
+
+  <!-- RIGHT FOREGROUND: iPhone Native Reader Preview -->
+  <g filter="url(#phone-shadow)">
+    <rect x="804" y="66" width="288" height="568" rx="44" fill="#0F172A" stroke="#334155" stroke-width="2"/>
+  </g>
+
+  <g clip-path="url(#phone-clip)" font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Helvetica Neue, sans-serif">
+    <!-- Dark Reader Canvas -->
+    <rect x="812" y="74" width="272" height="552" fill="#0B1120"/>
+
+    <!-- Dynamic Island -->
+    <rect x="908" y="86" width="80" height="22" rx="11" fill="#000000"/>
+
+    <!-- Top Reader HUD Glass Pill -->
+    <rect x="826" y="118" width="244" height="38" rx="19" fill="#1E293B" opacity="0.88" stroke="#334155"/>
+    <text x="844" y="141" font-size="12" font-weight="600" fill="#F8FAFC">‹ Back</text>
+    <text x="948" y="141" text-anchor="middle" font-size="11.5" font-weight="600" fill="#E2E8F0">12 / 48</text>
+    <rect x="1014" y="126" width="46" height="22" rx="11" fill="#0F766E"/>
+    <text x="1037" y="140.5" text-anchor="middle" font-size="10" font-weight="700" fill="#FFFFFF">RTL</text>
+
+    <!-- Manga Page Frame inside Reader -->
+    <rect x="830" y="170" width="236" height="332" rx="12" fill="url(#reader-art)"/>
+    <!-- Stylized Comic Panels -->
+    <rect x="842" y="182" width="212" height="96" rx="6" fill="#FFFFFF" opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.35"/>
+    <circle cx="988" cy="222" r="24" fill="#FEF3C7" opacity="0.85"/>
+    <path d="M842 254 Q902 224 958 252 T1054 242 L1054 278 L842 278 Z" fill="#0F172A" opacity="0.35"/>
+
+    <rect x="842" y="288" width="102" height="122" rx="6" fill="#FFFFFF" opacity="0.14" stroke="#FFFFFF" stroke-opacity="0.3"/>
+    <rect x="952" y="288" width="102" height="122" rx="6" fill="#FFFFFF" opacity="0.18" stroke="#FFFFFF" stroke-opacity="0.35"/>
+    <rect x="842" y="420" width="212" height="70" rx="6" fill="#FFFFFF" opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.3"/>
+
+    <!-- Offline & Zoom Badges -->
+    <rect x="842" y="468" width="66" height="20" rx="10" fill="#0F172A" opacity="0.72"/>
+    <text x="875" y="481.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#5EEAD4">Offline CBZ</text>
+    <rect x="1008" y="468" width="46" height="20" rx="10" fill="#0F172A" opacity="0.72"/>
+    <text x="1031" y="481.5" text-anchor="middle" font-size="9.5" font-weight="600" fill="#E2E8F0">1.0×</text>
+
+    <!-- Bottom Reader Scrubber Glass Card -->
+    <rect x="826" y="516" width="244" height="88" rx="22" fill="#1E293B" opacity="0.92" stroke="#334155"/>
+    <!-- Scrubber Track -->
+    <rect x="844" y="536" width="208" height="5" rx="2.5" fill="#334155"/>
+    <rect x="844" y="536" width="68" height="5" rx="2.5" fill="#2DD4BF"/>
+    <circle cx="912" cy="538.5" r="7" fill="#FFFFFF"/>
+
+    <!-- Bottom Quick Controls -->
+    <rect x="842" y="558" width="50" height="28" rx="14" fill="#0F766E"/>
+    <text x="867" y="576" text-anchor="middle" font-size="10" font-weight="600" fill="#FFFFFF">Mode</text>
+
+    <rect x="898" y="558" width="52" height="28" rx="14" fill="#334155"/>
+    <text x="924" y="576" text-anchor="middle" font-size="10" font-weight="500" fill="#E2E8F0">Auto</text>
+
+    <rect x="956" y="558" width="50" height="28" rx="14" fill="#334155"/>
+    <text x="981" y="576" text-anchor="middle" font-size="10" font-weight="500" fill="#E2E8F0">Reload</text>
+
+    <rect x="1012" y="558" width="42" height="28" rx="14" fill="#334155"/>
+    <text x="1033" y="576" text-anchor="middle" font-size="11" font-weight="600" fill="#E2E8F0">⚙</text>
+
+    <!-- Home Indicator -->
+    <rect x="908" y="614" width="80" height="4" rx="2" fill="#64748B"/>
+  </g>
+</svg>

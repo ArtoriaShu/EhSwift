@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 350" width="1040" height="350">
+  <defs>
+    <linearGradient id="obg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAFAF9"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+  </defs>
+  <rect width="1040" height="350" rx="16" fill="url(#obg)" stroke="#E2E8F0"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, PingFang SC, SF Pro Text, Helvetica Neue, sans-serif">
+    <text x="36" y="42" font-size="18" font-weight="700" fill="#0F172A">离线下载、云端同步与隐私优先架构</text>
+    <text x="36" y="65" font-size="12.5" fill="#64748B">严格 HTTPS 与系统 ATS · 独立临时会话登录 · 509 配额自动熔断 · 流式 CBZ 导入导出与 JSON 书库备份</text>
+
+    <!-- Card 1 -->
+    <rect x="36" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <circle cx="57" cy="116" r="5" fill="#0F766E"/>
+    <text x="70" y="121" font-size="13" font-weight="700" fill="#0F172A">账号与云端同步</text>
+    <text x="52" y="148" font-size="11.5" fill="#475569">• 独立非持久 WKWebView 登录</text>
+    <text x="52" y="170" font-size="11.5" fill="#475569">• Keychain 仅限本机存储凭据</text>
+    <text x="52" y="192" font-size="11.5" fill="#475569">• 完整支持 EH / ExHentai</text>
+    <text x="52" y="214" font-size="11.5" fill="#475569">• 10 分组云端收藏双向同步</text>
+    <text x="52" y="236" font-size="11.5" fill="#475569">• 关注 sk 同步与 IP 配额显示</text>
+
+    <!-- Card 2 -->
+    <rect x="282" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <circle cx="303" cy="116" r="5" fill="#2563EB"/>
+    <text x="316" y="121" font-size="13" font-weight="700" fill="#0F172A">智能离线下载队列</text>
+    <text x="298" y="148" font-size="11.5" fill="#475569">• 支持暂停 / 恢复 / 取消 / 重试</text>
+    <text x="298" y="170" font-size="11.5" fill="#475569">• 可调并发数与请求延迟间隔</text>
+    <text x="298" y="192" font-size="11.5" fill="#1D4ED8" font-weight="600">• 509 配额超限自动熔断保护</text>
+    <text x="298" y="214" font-size="11.5" fill="#475569">• 本地磁盘占用配额上限管理</text>
+    <text x="298" y="236" font-size="11.5" fill="#475569">• 离线画廊免流量即点即看</text>
+
+    <!-- Card 3 -->
+    <rect x="528" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.5"/>
+    <circle cx="549" cy="116" r="5" fill="#EA580C"/>
+    <text x="562" y="121" font-size="13" font-weight="700" fill="#0F172A">CBZ 归档与书库备份</text>
+    <text x="544" y="148" font-size="11.5" fill="#475569">• 流式 CBZ / ZIP 一键导出</text>
+    <text x="544" y="170" font-size="11.5" fill="#475569">• 本地 CBZ 漫画包直接导入</text>
+    <text x="544" y="192" font-size="11.5" fill="#475569">• JSON 书库数据备份与恢复</text>
+    <text x="544" y="214" font-size="11.5" fill="#475569">• 快捷搜索与持久化阅读历史</text>
+    <text x="544" y="236" font-size="11.5" fill="#475569">• 本地标题 / 上传者 / 标签屏蔽</text>
+
+    <!-- Card 4 -->
+    <rect x="774" y="94" width="230" height="176" rx="12" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.5"/>
+    <circle cx="795" cy="116" r="5" fill="#16A34A"/>
+    <text x="808" y="121" font-size="13" font-weight="700" fill="#0F172A">隐私防护与个性化</text>
+    <text x="790" y="148" font-size="11.5" fill="#475569">• Face ID / Touch ID 应用锁</text>
+    <text x="790" y="170" font-size="11.5" fill="#475569">• 多任务后台切换全屏隐私模糊</text>
+    <text x="790" y="192" font-size="11.5" fill="#475569">• 日志敏感信息自动脱敏</text>
+    <text x="790" y="214" font-size="11.5" fill="#475569">• 内置离线模拟模式安全体验</text>
+    <text x="790" y="236" font-size="11.5" fill="#475569">• 4 款线条熊猫主题应用图标</text>
+
+    <!-- Bottom Runtime Tag DB Bar -->
+    <rect x="36" y="290" width="968" height="40" rx="10" fill="#F0FDFA" stroke="#99F6E4"/>
+    <text x="520" y="315" text-anchor="middle" font-size="12" font-weight="600" fill="#0F766E">运行时中文标签翻译（EhTagTranslation · CC BY-NC-SA 3.0）：安装包零内置 · 设备端直连 jsDelivr / GitHub 下载 · 每 3 天自动更新</text>
+  </g>
+</svg>

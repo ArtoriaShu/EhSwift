@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 310" width="1040" height="310">
+  <rect width="1040" height="310" rx="16" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Helvetica Neue, sans-serif">
+    <text x="36" y="42" font-size="18" font-weight="700" fill="#0F172A">Zero-Mac Free Installation &amp; 7-Day Auto-Refresh Pipeline (SideStore)</text>
+    <text x="36" y="65" font-size="12.5" fill="#64748B">No paid Apple Developer account · Cloud-built unsigned IPA via GitHub Actions · On-device updates &amp; automatic 7-day renewal</text>
+
+    <!-- Step 1 -->
+    <rect x="36" y="96" width="214" height="122" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="52" y="110" width="114" height="20" rx="10" fill="#EFF6FF"/>
+    <text x="109" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563EB">Step 1 · Cloud CI</text>
+    <text x="52" y="156" font-size="14" font-weight="700" fill="#0F172A">GitHub Actions</text>
+    <text x="52" y="178" font-size="11.5" fill="#64748B">Builds unsigned .ipa &amp;</text>
+    <text x="52" y="196" font-size="11.5" fill="#64748B">updates apps.json feed</text>
+
+    <path d="M254 157 L282 157" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="280,151 290,157 280,163" fill="#94A3B8"/>
+
+    <!-- Step 2 -->
+    <rect x="294" y="96" width="222" height="122" rx="12" fill="#F0FDFA" stroke="#2DD4BF" stroke-width="1.5"/>
+    <rect x="310" y="110" width="128" height="20" rx="10" fill="#CCFBF1"/>
+    <text x="374" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0F766E">Step 2 · Source Feed</text>
+    <text x="310" y="156" font-size="14" font-weight="700" fill="#0F172A">SideStore + Loopback</text>
+    <text x="310" y="178" font-size="11.5" fill="#0F766E">Add apps.json once via</text>
+    <text x="310" y="196" font-size="11.5" fill="#0F766E">LocalDevVPN · One-tap install</text>
+
+    <path d="M520 157 L548 157" stroke="#14B8A6" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="546,151 556,157 546,163" fill="#14B8A6"/>
+
+    <!-- Step 3 -->
+    <rect x="560" y="96" width="214" height="122" rx="12" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <rect x="576" y="110" width="126" height="20" rx="10" fill="#DBEAFE"/>
+    <text x="639" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">Step 3 · Automation</text>
+    <text x="576" y="156" font-size="14" font-weight="700" fill="#0F172A">Apple Shortcuts</text>
+    <text x="576" y="178" font-size="11.5" fill="#64748B">Triggers on Charger / Time</text>
+    <text x="576" y="196" font-size="11.5" fill="#64748B">Wi-Fi only · Proxy reconnect</text>
+
+    <path d="M778 157 L806 157" stroke="#22C55E" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="804,151 814,157 804,163" fill="#22C55E"/>
+
+    <!-- Step 4 -->
+    <rect x="818" y="96" width="186" height="122" rx="12" fill="#F0FDF4" stroke="#22C55E" stroke-width="1.5"/>
+    <rect x="834" y="110" width="120" height="20" rx="10" fill="#DCFCE7"/>
+    <text x="894" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803D">Step 4 · Hands-Free</text>
+    <text x="834" y="156" font-size="14" font-weight="700" fill="#14532D">Always-Signed</text>
+    <text x="834" y="178" font-size="11.5" fill="#15803D">Auto-renews 7-day cert</text>
+    <text x="834" y="196" font-size="11.5" fill="#15803D">1 App ID · No PC needed</text>
+
+    <!-- Bottom Source URL Pill -->
+    <rect x="36" y="242" width="968" height="42" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="520" y="268" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">Universal Source URL (SideStore · AltStore · LiveContainer · Feather):  raw.githubusercontent.com/ArtoriaShu/EhSwift/main/apps.json</text>
+  </g>
+</svg>

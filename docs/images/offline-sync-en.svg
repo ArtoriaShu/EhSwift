@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 350" width="1040" height="350">
+  <defs>
+    <linearGradient id="obg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAFAF9"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+  </defs>
+  <rect width="1040" height="350" rx="16" fill="url(#obg)" stroke="#E2E8F0"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Helvetica Neue, sans-serif">
+    <text x="36" y="42" font-size="18" font-weight="700" fill="#0F172A">Offline Downloads, Cloud Sync &amp; Privacy-First Architecture</text>
+    <text x="36" y="65" font-size="12.5" fill="#64748B">Strict HTTPS &amp; ATS · Ephemeral WebView sign-in · 509 quota circuit-breaker · Streaming CBZ export &amp; JSON backup</text>
+
+    <!-- Card 1 -->
+    <rect x="36" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <circle cx="57" cy="116" r="5" fill="#0F766E"/>
+    <text x="70" y="121" font-size="13" font-weight="700" fill="#0F172A">Account &amp; Sync</text>
+    <text x="52" y="148" font-size="11.5" fill="#475569">• Ephemeral WKWebView login</text>
+    <text x="52" y="170" font-size="11.5" fill="#475569">• Keychain ThisDeviceOnly</text>
+    <text x="52" y="192" font-size="11.5" fill="#475569">• EH &amp; ExHentai (igneous)</text>
+    <text x="52" y="214" font-size="11.5" fill="#475569">• 10-folder cloud favorites</text>
+    <text x="52" y="236" font-size="11.5" fill="#475569">• Watched sk &amp; IP quota status</text>
+
+    <!-- Card 2 -->
+    <rect x="282" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <circle cx="303" cy="116" r="5" fill="#2563EB"/>
+    <text x="316" y="121" font-size="13" font-weight="700" fill="#0F172A">Smart Download Queue</text>
+    <text x="298" y="148" font-size="11.5" fill="#475569">• Pause / resume / retry queue</text>
+    <text x="298" y="170" font-size="11.5" fill="#475569">• Custom concurrency &amp; delay</text>
+    <text x="298" y="192" font-size="11.5" fill="#1D4ED8" font-weight="600">• Auto 509 circuit-breaker</text>
+    <text x="298" y="214" font-size="11.5" fill="#475569">• Storage quota guardrails</text>
+    <text x="298" y="236" font-size="11.5" fill="#475569">• Instant offline reading</text>
+
+    <!-- Card 3 -->
+    <rect x="528" y="94" width="228" height="176" rx="12" fill="#FFFFFF" stroke="#FDBA74" stroke-width="1.5"/>
+    <circle cx="549" cy="116" r="5" fill="#EA580C"/>
+    <text x="562" y="121" font-size="13" font-weight="700" fill="#0F172A">CBZ &amp; Library Backup</text>
+    <text x="544" y="148" font-size="11.5" fill="#475569">• Streaming CBZ / ZIP export</text>
+    <text x="544" y="170" font-size="11.5" fill="#475569">• Local CBZ archive import</text>
+    <text x="544" y="192" font-size="11.5" fill="#475569">• JSON backup &amp; restore</text>
+    <text x="544" y="214" font-size="11.5" fill="#475569">• Quick Searches &amp; history</text>
+    <text x="544" y="236" font-size="11.5" fill="#475569">• Client-side block rules</text>
+
+    <!-- Card 4 -->
+    <rect x="774" y="94" width="230" height="176" rx="12" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.5"/>
+    <circle cx="795" cy="116" r="5" fill="#16A34A"/>
+    <text x="808" y="121" font-size="13" font-weight="700" fill="#0F172A">Privacy &amp; Safety</text>
+    <text x="790" y="148" font-size="11.5" fill="#475569">• Face ID / Touch ID App Lock</text>
+    <text x="790" y="170" font-size="11.5" fill="#475569">• App-switcher privacy blur</text>
+    <text x="790" y="192" font-size="11.5" fill="#475569">• Redacted diagnostic logs</text>
+    <text x="790" y="214" font-size="11.5" fill="#475569">• Offline Mock Mode built-in</text>
+    <text x="790" y="236" font-size="11.5" fill="#475569">• 4 Line-Art Panda App Icons</text>
+
+    <!-- Bottom Runtime Tag DB Bar -->
+    <rect x="36" y="290" width="968" height="40" rx="10" fill="#F0FDFA" stroke="#99F6E4"/>
+    <text x="520" y="315" text-anchor="middle" font-size="12" font-weight="600" fill="#0F766E">Runtime Chinese Tag Translations (EhTagTranslation · CC BY-NC-SA 3.0): Never bundled · Fetched on-device via jsDelivr / GitHub · Auto-refreshes every 3 days</text>
+  </g>
+</svg>

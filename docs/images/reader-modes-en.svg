@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 370" width="1040" height="370">
+  <defs>
+    <linearGradient id="rbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAFAF9"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+  </defs>
+  <rect width="1040" height="370" rx="16" fill="url(#rbg)" stroke="#E2E8F0"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, SF Pro Text, Helvetica Neue, sans-serif">
+    <text x="36" y="42" font-size="18" font-weight="700" fill="#0F172A">Native Multi-Mode Reader Engine (iOS UIKit + macOS Multi-Window)</text>
+    <text x="36" y="65" font-size="12.5" fill="#64748B">UICollectionViewCompositionalLayout on iOS/iPadOS · Native SwiftUI + keyboard &amp; trackpad zoom on macOS · Zero third-party deps</text>
+
+    <!-- Mode 1: RTL -->
+    <rect x="36" y="92" width="228" height="196" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="52" y="106" width="94" height="20" rx="10" fill="#CCFBF1"/>
+    <text x="99" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0F766E">Manga · RTL</text>
+    <!-- Mini Visual -->
+    <rect x="52" y="138" width="196" height="84" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect x="60" y="146" width="54" height="68" rx="5" fill="#F0FDFA" stroke="#5EEAD4" stroke-dasharray="3 2"/>
+    <text x="87" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#0F766E">← Next</text>
+    <rect x="122" y="146" width="56" height="68" rx="5" fill="#E2E8F0" opacity="0.6"/>
+    <text x="150" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">HUD</text>
+    <rect x="186" y="146" width="54" height="68" rx="5" fill="#EFF6FF" stroke="#93C5FD" stroke-dasharray="3 2"/>
+    <text x="213" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#1D4ED8">Prev →</text>
+    <text x="52" y="246" font-size="13" font-weight="700" fill="#0F172A">Right-to-Left Paged</text>
+    <text x="52" y="266" font-size="11.5" fill="#64748B">Natural manga paging &amp; tap zones</text>
+
+    <!-- Mode 2: LTR -->
+    <rect x="282" y="92" width="228" height="196" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="298" y="106" width="94" height="20" rx="10" fill="#DBEAFE"/>
+    <text x="345" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">Comic · LTR</text>
+    <rect x="298" y="138" width="196" height="84" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect x="306" y="146" width="54" height="68" rx="5" fill="#EFF6FF" stroke="#93C5FD" stroke-dasharray="3 2"/>
+    <text x="333" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#1D4ED8">← Prev</text>
+    <rect x="368" y="146" width="56" height="68" rx="5" fill="#E2E8F0" opacity="0.6"/>
+    <text x="396" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#475569">HUD</text>
+    <rect x="432" y="146" width="54" height="68" rx="5" fill="#F0FDFA" stroke="#5EEAD4" stroke-dasharray="3 2"/>
+    <text x="459" y="184" text-anchor="middle" font-size="10" font-weight="600" fill="#0F766E">Next →</text>
+    <text x="298" y="246" font-size="13" font-weight="700" fill="#0F172A">Left-to-Right Paged</text>
+    <text x="298" y="266" font-size="11.5" fill="#64748B">Pinch-to-zoom &amp; double-tap zoom</text>
+
+    <!-- Mode 3: Webtoon -->
+    <rect x="528" y="92" width="228" height="196" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="544" y="106" width="112" height="20" rx="10" fill="#F3E8FF"/>
+    <text x="600" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7E22CE">Vertical Webtoon</text>
+    <rect x="544" y="138" width="196" height="84" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect x="598" y="144" width="88" height="22" rx="4" fill="#DDD6FE"/>
+    <rect x="598" y="170" width="88" height="22" rx="4" fill="#C4B5FD"/>
+    <rect x="598" y="196" width="88" height="20" rx="4" fill="#A78BFA"/>
+    <path d="M712 152 L712 206" stroke="#7E22CE" stroke-width="2" stroke-linecap="round"/>
+    <polygon points="707,202 717,202 712,211" fill="#7E22CE"/>
+    <text x="544" y="246" font-size="13" font-weight="700" fill="#0F172A">Continuous Strip</text>
+    <text x="544" y="266" font-size="11.5" fill="#64748B">Custom gap, stable scroll &amp; anchor</text>
+
+    <!-- Mode 4: Dual Spread -->
+    <rect x="774" y="92" width="230" height="196" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="790" y="106" width="126" height="20" rx="10" fill="#FEF3C7"/>
+    <text x="853" y="120" text-anchor="middle" font-size="10.5" font-weight="600" fill="#B45309">Dual-Page Spread</text>
+    <rect x="790" y="138" width="198" height="84" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+    <rect x="814" y="147" width="72" height="66" rx="4" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="850" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#B45309">P.03</text>
+    <rect x="892" y="147" width="72" height="66" rx="4" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="928" y="184" text-anchor="middle" font-size="11" font-weight="700" fill="#B45309">P.02</text>
+    <text x="790" y="246" font-size="13" font-weight="700" fill="#0F172A">RTL / LTR Spreads</text>
+    <text x="790" y="266" font-size="11.5" fill="#64748B">Solo cover · Landscape auto-switch</text>
+
+    <!-- Bottom Capabilities Pill -->
+    <rect x="36" y="308" width="968" height="40" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="520" y="333" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">ImageIO Downsampling  ·  Bounded Memory/Disk Cache  ·  nl Reload Recovery  ·  Auto-Read Timer  ·  Custom Brightness  ·  Durable Progress</text>
+  </g>
+</svg>

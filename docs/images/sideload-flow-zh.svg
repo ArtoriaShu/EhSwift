@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 310" width="1040" height="310">
+  <rect width="1040" height="310" rx="16" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, PingFang SC, SF Pro Text, Helvetica Neue, sans-serif">
+    <text x="36" y="42" font-size="18" font-weight="700" fill="#0F172A">免 Mac 免费安装与 7 天自动续签流程（SideStore）</text>
+    <text x="36" y="65" font-size="12.5" fill="#64748B">无需付费开发者账号 · GitHub Actions 云端自动构建无签名 IPA · 设备端一键更新并自动续签</text>
+
+    <!-- Step 1 -->
+    <rect x="36" y="96" width="214" height="122" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <rect x="52" y="110" width="110" height="20" rx="10" fill="#EFF6FF"/>
+    <text x="107" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563EB">步骤 1 · 云端构建</text>
+    <text x="52" y="156" font-size="14" font-weight="700" fill="#0F172A">GitHub Actions</text>
+    <text x="52" y="178" font-size="11.5" fill="#64748B">自动打包无签名 .ipa</text>
+    <text x="52" y="196" font-size="11.5" fill="#64748B">同步更新 apps.json 源</text>
+
+    <path d="M254 157 L282 157" stroke="#94A3B8" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="280,151 290,157 280,163" fill="#94A3B8"/>
+
+    <!-- Step 2 -->
+    <rect x="294" y="96" width="222" height="122" rx="12" fill="#F0FDFA" stroke="#2DD4BF" stroke-width="1.5"/>
+    <rect x="310" y="110" width="118" height="20" rx="10" fill="#CCFBF1"/>
+    <text x="369" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0F766E">步骤 2 · 订阅安装</text>
+    <text x="310" y="156" font-size="14" font-weight="700" fill="#0F172A">SideStore + 回环 VPN</text>
+    <text x="310" y="178" font-size="11.5" fill="#0F766E">通过 LocalDevVPN 添加源</text>
+    <text x="310" y="196" font-size="11.5" fill="#0F766E">手机端一键安装与升级</text>
+
+    <path d="M520 157 L548 157" stroke="#14B8A6" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="546,151 556,157 546,163" fill="#14B8A6"/>
+
+    <!-- Step 3 -->
+    <rect x="560" y="96" width="214" height="122" rx="12" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <rect x="576" y="110" width="114" height="20" rx="10" fill="#DBEAFE"/>
+    <text x="633" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1D4ED8">步骤 3 · 快捷指令</text>
+    <text x="576" y="156" font-size="14" font-weight="700" fill="#0F172A">iOS 个人自动化</text>
+    <text x="576" y="178" font-size="11.5" fill="#64748B">充电或定时无感触发</text>
+    <text x="576" y="196" font-size="11.5" fill="#64748B">仅 Wi-Fi 运行 · 可恢复代理</text>
+
+    <path d="M778 157 L806 157" stroke="#22C55E" stroke-width="2.2" stroke-linecap="round"/>
+    <polygon points="804,151 814,157 804,163" fill="#22C55E"/>
+
+    <!-- Step 4 -->
+    <rect x="818" y="96" width="186" height="122" rx="12" fill="#F0FDF4" stroke="#22C55E" stroke-width="1.5"/>
+    <rect x="834" y="110" width="114" height="20" rx="10" fill="#DCFCE7"/>
+    <text x="891" y="124" text-anchor="middle" font-size="10.5" font-weight="600" fill="#15803D">步骤 4 · 省心常驻</text>
+    <text x="834" y="156" font-size="14" font-weight="700" fill="#14532D">持续有效免电脑</text>
+    <text x="834" y="178" font-size="11.5" fill="#15803D">自动续期 7 天免费签名</text>
+    <text x="834" y="196" font-size="11.5" fill="#15803D">仅占 1 个 App ID</text>
+
+    <!-- Bottom Source URL Pill -->
+    <rect x="36" y="242" width="968" height="42" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+    <text x="520" y="268" text-anchor="middle" font-size="12" font-weight="600" fill="#334155">通用软件源（兼容 SideStore · AltStore · LiveContainer · Feather）：raw.githubusercontent.com/ArtoriaShu/EhSwift/main/apps.json</text>
+  </g>
+</svg>
